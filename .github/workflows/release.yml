@@ -1,0 +1,243 @@
+name: Build, Tag & Publish Release
+
+# Fully automated pipeline: unit tests -> build APK -> auto-create git tag
+# -> publish a GitHub Release with the APK attached.
+#
+# Triggers:
+#   * push to main          -> auto version (next patch), tag + release
+#   * push a tag vX.Y.Z     -> build + release exactly that version
+#   * manual (workflow_dispatch) on ANY branch, optional explicit version
+#     (this is how a release is cut from a feature branch before merge)
+#
+# Optional release signing: set these repo secrets and the workflow will
+# build a SIGNED release APK instead of publishing the debug build:
+#   ANDROID_RELEASE_KEYSTORE_BASE64  (base64 of your .keystore/.jks file)
+#   ANDROID_RELEASE_KEYSTORE_PASSWORD
+#   ANDROID_RELEASE_KEY_ALIAS
+#   ANDROID_RELEASE_KEY_PASSWORD
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag, e.g. v1.0.0 (leave empty to auto-bump patch from the latest tag)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark the GitHub release as a prerelease'
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, tag & publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (full history + tags, with llama.cpp submodule)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub ubuntu runners ship the Android SDK (cmdline-tools,
+      # pre-accepted licenses) at $ANDROID_HOME - use sdkmanager directly.
+      - name: Install SDK components (platform, build-tools, NDK, CMake)
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager --version
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" \
+                     "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Fetch llama.cpp if the submodule was empty
+        run: |
+          if [ ! -f app/src/main/cpp/llama.cpp/CMakeLists.txt ]; then
+            bash scripts/fetch-llama.sh
+          fi
+
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            LATEST="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+            if [ -z "$LATEST" ]; then
+              VERSION="v1.0.0"
+            else
+              IFS='.' read -r _MAJOR _MINOR _PATCH <<< "${LATEST#v}"
+              VERSION="v${_MAJOR}.${_MINOR}.$((_PATCH + 1))"
+            fi
+          fi
+          case "$VERSION" in
+            v*) ;;
+            *) VERSION="v$VERSION" ;;
+          esac
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Invalid version '$VERSION'. Use the form v1.2.3"
+            exit 1
+          fi
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${VERSION#v}"
+          CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null 2>&1; then
+            EXISTS=true
+          else
+            EXISTS=false
+          fi
+          PRERELEASE="${INPUT_PRERELEASE:-false}"
+          if [ -z "$PRERELEASE" ]; then PRERELEASE=false; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION#v}" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "tag_exists=$EXISTS" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: $VERSION (versionCode=$CODE, tag_exists=$EXISTS, prerelease=$PRERELEASE)"
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build APK
+        run: >-
+          ./gradlew :app:assembleDebug
+          -PversionName=${{ steps.version.outputs.version_name }}
+          -PversionCode=${{ steps.version.outputs.version_code }}
+          --stacktrace
+
+      - name: Check whether release signing is configured
+        id: signing
+        env:
+          KEYSTORE_PRESENT: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_PRESENT" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure release signing (only if secrets are set)
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/androidai-release.keystore"
+          {
+            echo "storeFile=$GITHUB_WORKSPACE/androidai-release.keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Build signed release APK (only if secrets are set)
+        if: steps.signing.outputs.enabled == 'true'
+        run: >-
+          ./gradlew :app:assembleRelease
+          -PversionName=${{ steps.version.outputs.version_name }}
+          -PversionCode=${{ steps.version.outputs.version_code }}
+          --stacktrace
+
+      - name: Select APK to publish + checksum
+        id: apk
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            SRC="app/build/outputs/apk/release/app-release.apk"
+            KIND="release (signed with the configured keystore)"
+          elif [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+            SRC="app/build/outputs/apk/debug/app-debug.apk"
+            KIND="debug-signed (no signing secrets configured; installable, for testing)"
+          else
+            echo "::error::No APK found under app/build/outputs/apk"
+            find app/build/outputs/apk -type f || true
+            exit 1
+          fi
+          DEST="dist/AndroidAi-${VERSION}.apk"
+          cp "$SRC" "$DEST"
+          (cd dist && sha256sum "AndroidAi-${VERSION}.apk" > "AndroidAi-${VERSION}.apk.sha256")
+          echo "apk_path=$DEST" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=dist/AndroidAi-${VERSION}.apk.sha256" >> "$GITHUB_OUTPUT"
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+          echo "Publishing: $DEST ($KIND)"
+
+      - name: Create and push git tag (auto-tag)
+        if: steps.version.outputs.tag_exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VERSION" -m "AndroidAi $VERSION"
+          git push origin "$VERSION"
+          echo "Pushed tag $VERSION"
+
+      - name: Publish GitHub Release (auto-publish)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          APK_PATH: ${{ steps.apk.outputs.apk_path }}
+          CHECKSUM_PATH: ${{ steps.apk.outputs.checksum_path }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release $VERSION already exists - uploading assets (idempotent re-run)"
+            gh release upload "$VERSION" "$APK_PATH" "$CHECKSUM_PATH" --clobber
+          else
+            ARGS=(--title "AndroidAi $VERSION" --generate-notes)
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$VERSION" "$APK_PATH" "$CHECKSUM_PATH" "${ARGS[@]}"
+          fi
+          gh release view "$VERSION" --json tagName,name,url,assets \
+            --jq '{tag:.tagName, name:.name, url:.url, assets:[.assets[].name]}'
+
+      - name: Job summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          APK_KIND: ${{ steps.apk.outputs.kind }}
+        run: |
+          {
+            echo "## AndroidAi $VERSION published"
+            echo ""
+            echo "- APK: \`AndroidAi-${VERSION}.apk\` (${APK_KIND})"
+            echo "- Release: https://github.com/${{ github.repository }}/releases/tag/${VERSION}"
+            echo "- Tag: \`${VERSION}\` at commit ${GITHUB_SHA}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AndroidAi-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
