@@ -17,7 +17,7 @@
 - **Foreground service** — স্ক্রিন বন্ধ থাকলেও সার্ভার বেঁচে থাকে, wake-lock + Wi-Fi lock, notification থেকে Stop।
 - **মডেল download/import** — অ্যাপের ভেতর থেকে preset model download (Qwen2.5 GGUF, Gemma 3 1B LiteRT-LM/MediaPipe), অথবা SAF file picker দিয়ে নিজের যেকোনো `.gguf` / `.litertlm` / `.task` import। Gemini Nano-র কোনো ফাইল লাগে না — AICore-তে system download।
 - **API key auth** (ঐচ্ছিক, recommended) — `Authorization: Bearer <key>`।
-- **In-app test chat + live log** — সার্ভার চালু করার আগেই ফোনের ভেতর test করা যায়।
+- **In-app test chat + live log** — bubble-style chat: role-specific bubbles, typing indicator, reply stats (সময়, chars, tok/s), **Copy reply** বাটন ও long-press করে copy, generation-এর সময় screen জেগে থাকে। সার্ভার চালু করার আগেই ফোনের ভেতর test করা যায়। (Chat/backend-picker UI patterns PocketPal AI ও MaterialChat থেকে অনুপ্রাণিত।)
 - **সত্যিকারের হালকা** — UI framework-only (Activity/Views, কোনো AndroidX নেই), HTTP server নিজের লেখা, JSON parser-ও নিজের (pure Kotlin, JVM unit-testable)। Runtime dependency শুধু Google-এর on-device AI SDK গুলো: ML Kit GenAI Prompt API (Gemini Nano/AICore), LiteRT-LM Android, MediaPipe Tasks GenAI — তিনটাই ফোনের ভেতরেই inference করে, কোনো cloud call নেই।
 
 ## Architecture
@@ -63,7 +63,7 @@ Threads = cores − 1 (সর্বোচ্চ 8), যাতে UI/server-এ�
 
 ## Google AI Edge / Gemini Nano backends (v1.1 থেকে)
 
-একই gateway এখন চারটা on-device backend চালাতে পারে। **Load model** কার্ডের **AI backend** picker থেকে বেছে নাও — বাকিটা (gateway, in-app chat, streaming) ঠিক আগের মতোই:
+একই gateway এখন চারটা on-device backend চালাতে পারে। **Load model** কার্ডের **AI backend** segmented picker থেকে বেছে নাও — বাকিটা (gateway, in-app chat, streaming) ঠিক আগের মতোই:
 
 | Backend | মডেল ফরম্যাট | কোথায় চলে | নোট |
 |---|---|---|---|

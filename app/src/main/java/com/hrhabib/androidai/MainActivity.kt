@@ -17,6 +17,7 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -95,7 +96,9 @@ class MainActivity : Activity() {
     private lateinit var tvLocalInfo: TextView
     private lateinit var btnLoad: Button
     private lateinit var btnUnload: Button
-    private lateinit var spBackend: Spinner
+    private val backendChips = mutableListOf<Pair<BackendKind, Button>>()
+    private lateinit var rootScroll: ScrollView
+    private lateinit var loadCardView: View
     private lateinit var etContext: EditText
     private lateinit var etThreads: EditText
     private lateinit var etTemp: EditText
@@ -106,8 +109,9 @@ class MainActivity : Activity() {
     private lateinit var btnToggleServer: Button
     private lateinit var etChat: EditText
     private lateinit var btnSend: Button
-    private lateinit var tvChat: TextView
+    private lateinit var chatList: LinearLayout
     private lateinit var chatScroll: ScrollView
+    private var typingRunnable: Runnable? = null
     private lateinit var tvLog: TextView
 
     private val logListener: (String) -> Unit = { line ->
@@ -127,9 +131,7 @@ class MainActivity : Activity() {
         currentBackend = prefs.getString("backend", null)
             ?.let { name -> BackendKind.entries.firstOrNull { it.name == name } }
             ?: BackendKind.LLAMA
-        if (currentBackend != BackendKind.LLAMA) {
-            spBackend.setSelection(currentBackend.ordinal)
-        }
+        refreshBackendChips()
 
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
@@ -273,9 +275,30 @@ class MainActivity : Activity() {
 
         // Load card
         val loadCard = card(root, "2 · Load model on this phone")
+        loadCardView = loadCard
         loadCard.addView(bodyText("AI backend", 12f, SECONDARY), matchParams(top = 2))
-        spBackend = styledSpinner(BackendKind.entries.map { it.label })
-        loadCard.addView(spBackend, matchParams(top = 4))
+        // Segmented backend picker (Material 3 ButtonGroup style):
+        // every backend stays visible, one tap to switch.
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (kind in BackendKind.entries) {
+            val chip = Button(this).apply {
+                text = backendChipLabel(kind)
+                setTextSize(12.5f)
+                isAllCaps = false
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setOnClickListener { onBackendChipClicked(kind) }
+            }
+            val first = backendChips.isEmpty()
+            backendChips.add(kind to chip)
+            chipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!first) leftMargin = dp(6)
+                },
+            )
+        }
+        loadCard.addView(chipRow, matchParams(top = 6))
+        refreshBackendChips()
         spLocal = styledSpinner(listOf("(no models yet)"))
         loadCard.addView(spLocal, matchParams(top = 8))
         tvLocalInfo = bodyText("", 13f, SECONDARY)
@@ -362,19 +385,17 @@ class MainActivity : Activity() {
 
         // In-app chat card
         val chatCard = card(root, "Test chat (inside the app)")
-        tvChat = TextView(this).apply {
-            setTextSize(14.5f)
-            setTextColor(col(TEXT))
-            setLineSpacing(0f, 1.35f)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            text = "Pick a model above, load it, then talk to it here.\nTip: the same model is reachable from a browser/PC at the endpoint URL."
+        chatList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         chatScroll = ScrollView(this).apply {
             background = rounded(INPUT, 12, STROKE)
-            addView(tvChat)
+            addView(chatList)
         }
+        addChatPlaceholder()
         chatCard.addView(chatScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(220),
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(300),
         ).apply { topMargin = dp(4) })
         etChat = EditText(this).apply {
             hint = "Message the loaded model…"
@@ -392,7 +413,12 @@ class MainActivity : Activity() {
         btnSend = actionButton("Send", ACCENT, DARK_TEXT)
         val btnClear = actionButton("Clear", CARD, TEXT, stroke = true)
         btnSend.setOnClickListener { sendChat() }
-        btnClear.setOnClickListener { tvChat.text = "" }
+        btnClear.setOnClickListener {
+            typingRunnable?.let { handler.removeCallbacks(it) }
+            typingRunnable = null
+            chatList.removeAllViews()
+            addChatPlaceholder()
+        }
         chatRow.addView(btnSend, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { rightMargin = dp(8) })
         chatRow.addView(btnClear, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         chatCard.addView(chatRow, matchParams(top = 8))
@@ -415,7 +441,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(160),
         ).apply { topMargin = dp(4) })
         spacer(root, 14)
-        root.addView(bodyText("AndroidAi Gateway v1.1 · 100% on-device · llama.cpp · Gemini Nano · LiteRT-LM · MediaPipe", 11.5f, SECONDARY).apply {
+        root.addView(bodyText("AndroidAi Gateway v1.2 · 100% on-device · llama.cpp · Gemini Nano · LiteRT-LM · MediaPipe", 11.5f, SECONDARY).apply {
             gravity = Gravity.CENTER
         })
 
@@ -424,25 +450,13 @@ class MainActivity : Activity() {
             setBackgroundColor(col(BG))
             addView(root)
         }
+        rootScroll = scroll
         setContentView(scroll)
 
         // Wire up actions that need the widgets to exist.
         spPreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 updatePresetInfo()
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        spBackend.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val kind = BackendKind.entries.getOrNull(position) ?: BackendKind.LLAMA
-                currentBackend = kind
-                btnLoad.text = loadButtonLabel()
-                refreshLocalModels()
-                if (kind == BackendKind.GEMINI_NANO) {
-                    probeNanoStatus()
-                }
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -799,14 +813,188 @@ class MainActivity : Activity() {
             "Load model"
         }
 
-    /** Point the load card at [kind]'s model list (refreshes spinners). */
+    /** Point the load card at [kind]'s model list (refreshes chips + lists). */
     private fun switchBackend(kind: BackendKind) {
         currentBackend = kind
+        refreshBackendChips()
         btnLoad.text = loadButtonLabel()
-        if (::spBackend.isInitialized && spBackend.selectedItemPosition != kind.ordinal) {
-            spBackend.setSelection(kind.ordinal) // listener refreshes the lists
+        refreshLocalModels()
+    }
+
+    private fun backendChipLabel(kind: BackendKind): String = when (kind) {
+        BackendKind.LLAMA -> "llama.cpp"
+        BackendKind.GEMINI_NANO -> "Gemini Nano"
+        BackendKind.LITERTLM -> "LiteRT-LM"
+        BackendKind.MEDIAPIPE -> "MediaPipe"
+    }
+
+    /** Repaint the segmented backend chips for [currentBackend]. */
+    private fun refreshBackendChips() {
+        for ((kind, chip) in backendChips) {
+            val selected = kind == currentBackend
+            chip.background = rounded(if (selected) ACCENT else CARD, 20, STROKE)
+            chip.setTextColor(col(if (selected) DARK_TEXT else TEXT))
+            chip.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+    }
+
+    private fun onBackendChipClicked(kind: BackendKind) {
+        if (kind == currentBackend) {
+            refreshBackendChips()
+            return
+        }
+        currentBackend = kind
+        refreshBackendChips()
+        btnLoad.text = loadButtonLabel()
+        refreshLocalModels()
+        savePrefs()
+        if (kind == BackendKind.GEMINI_NANO) {
+            probeNanoStatus()
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Chat bubbles (PocketPal / MaterialChat style): user messages
+    // are accent-filled and right-aligned; assistant replies are
+    // surface cards with a typing indicator while streaming, a
+    // stats footer, a Copy action, and long-press-to-copy.
+    // ---------------------------------------------------------------
+
+    private fun addChatPlaceholder() {
+        addChatBubble(
+            "AndroidAi",
+            "Pick a model above, load it, then talk to it here.\n" +
+                "Tip: the same model is reachable from a browser/PC at the endpoint URL.",
+            isUser = false,
+            note = true,
+        )
+    }
+
+    private fun addChatBubble(
+        label: String,
+        text: String,
+        isUser: Boolean,
+        note: Boolean = false,
+    ): Pair<LinearLayout, TextView> {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(6), dp(2), dp(6))
+        }
+        val labelView = TextView(this).apply {
+            this.text = label
+            setTextSize(11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(col(if (isUser) ACCENT else SECONDARY))
+        }
+        val bubble = TextView(this).apply {
+            this.text = text
+            setTextSize(14.5f)
+            setTextColor(col(if (isUser) DARK_TEXT else if (note) SECONDARY else TEXT))
+            setLineSpacing(0f, 1.3f)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = rounded(if (isUser) ACCENT else CARD, 14, if (isUser) null else STROKE)
+            if (!isUser) {
+                // Long-press an answer to copy just this reply.
+                setOnLongClickListener {
+                    copyReply(this)
+                    true
+                }
+            }
+        }
+        container.addView(labelView)
+        if (isUser) {
+            labelView.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.END }
+            container.addView(
+                bubble,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.END
+                    topMargin = dp(3)
+                },
+            )
         } else {
-            refreshLocalModels()
+            container.addView(
+                bubble,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(3) },
+            )
+        }
+        chatList.addView(container)
+        trimChatHistory()
+        return container to bubble
+    }
+
+    private fun addAssistantStreamBubble(): Pair<LinearLayout, TextView> {
+        val pair = addChatBubble("AndroidAi", "", isUser = false)
+        startTypingIndicator(pair.second)
+        return pair
+    }
+
+    private fun addChatFooter(container: LinearLayout, text: String, ok: Boolean) {
+        val footer = TextView(this).apply {
+            this.text = text
+            setTextSize(11.5f)
+            setTextColor(col(if (ok) SECONDARY else DANGER))
+            setPadding(dp(2), dp(3), dp(2), 0)
+        }
+        container.addView(footer)
+    }
+
+    private fun addChatCopyButton(container: LinearLayout, bubble: TextView) {
+        val btn = TextView(this).apply {
+            text = "Copy reply"
+            setTextSize(12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(col(TEXT))
+            background = rounded(CARD, 16, STROKE)
+            setPadding(dp(12), dp(5), dp(12), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { copyReply(bubble) }
+        }
+        container.addView(
+            btn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(5) },
+        )
+    }
+
+    private fun copyReply(bubble: TextView) {
+        val text = bubble.text.toString()
+        if (text.isBlank() || text.startsWith("Thinking")) {
+            toast("Nothing to copy yet")
+            return
+        }
+        copyToClipboard("AndroidAi reply", text)
+    }
+
+    private fun startTypingIndicator(bubble: TextView) {
+        stopTypingIndicator()
+        var dots = 0
+        val runnable = object : Runnable {
+            override fun run() {
+                dots = (dots + 1) % 4
+                bubble.text = "Thinking" + ".".repeat(dots)
+                handler.postDelayed(this, 350)
+            }
+        }
+        typingRunnable = runnable
+        handler.post(runnable)
+    }
+
+    private fun stopTypingIndicator() {
+        typingRunnable?.let { handler.removeCallbacks(it) }
+        typingRunnable = null
+    }
+
+    private fun trimChatHistory(maxMessages: Int = 40) {
+        while (chatList.childCount > maxMessages) {
+            chatList.removeViewAt(0)
         }
     }
 
@@ -820,15 +1008,27 @@ class MainActivity : Activity() {
         val engine = EngineHolder.engine
         if (!engine.isLoaded) {
             toast("Load a model first (section 2)")
-            tvChat.append("\n\nSystem: load a model first, then send a message.")
+            addChatBubble(
+                "System",
+                "No model is loaded yet — pick a backend and model in section 2 above, " +
+                    "tap Load, then send a message here.",
+                isUser = false,
+                note = true,
+            )
             scrollChatToBottom()
+            if (::rootScroll.isInitialized && ::loadCardView.isInitialized) {
+                rootScroll.smoothScrollTo(0, loadCardView.top)
+            }
             return
         }
         generating = true
         btnSend.isEnabled = false
         btnSend.text = "Generating…"
         etChat.text.clear()
-        tvChat.append("\n\nYou: $message\n\nAndroidAi: ")
+        // Keep the screen awake while the model thinks (PocketPal does the same).
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        addChatBubble("You", message, isUser = true)
+        val (assistantBox, assistantBubble) = addAssistantStreamBubble()
         scrollChatToBottom()
         savePrefs()
         val temperature = etTemp.text.toString().trim().toFloatOrNull() ?: 0.7f
@@ -838,6 +1038,7 @@ class MainActivity : Activity() {
             maxTokens = maxTokens.coerceIn(1, 4096),
         )
         val startedAt = SystemClock.uptimeMillis()
+        val pieceCount = java.util.concurrent.atomic.AtomicInteger(0)
         executor.execute {
             try {
                 val reply = engine.generate(
@@ -847,24 +1048,45 @@ class MainActivity : Activity() {
                     ),
                     params,
                 ) { piece ->
+                    pieceCount.incrementAndGet()
                     handler.post {
-                        tvChat.append(piece)
+                        if (typingRunnable != null) {
+                            stopTypingIndicator()
+                            assistantBubble.text = ""
+                        }
+                        assistantBubble.append(piece)
                         scrollChatToBottom()
                     }
                 }
                 val seconds = (SystemClock.uptimeMillis() - startedAt) / 1000.0
+                val tokPerSec = if (seconds > 0.05) pieceCount.get() / seconds else 0.0
                 handler.post {
-                    tvChat.append(
-                        "\n\n— done in " + String.format(java.util.Locale.US, "%.1f", seconds) + "s" +
-                            " (~" + reply.length + " chars) —"
-                    )
+                    stopTypingIndicator()
+                    if (assistantBubble.text.toString().startsWith("Thinking")) {
+                        assistantBubble.text = ""
+                    }
+                    var footerText = "— done in " +
+                        String.format(java.util.Locale.US, "%.1f", seconds) + "s" +
+                        " · ~" + reply.length + " chars"
+                    if (tokPerSec >= 1.0) {
+                        footerText += " · ~" +
+                            String.format(java.util.Locale.US, "%.0f", tokPerSec) + " tok/s"
+                    }
+                    footerText += " —"
+                    addChatFooter(assistantBox, footerText, ok = true)
+                    addChatCopyButton(assistantBox, assistantBubble)
                     scrollChatToBottom()
                 }
                 LogBus.log("In-app chat reply: ${reply.length} chars in " +
-                    String.format(java.util.Locale.US, "%.1fs", seconds))
+                    String.format(java.util.Locale.US, "%.1fs", seconds) +
+                    " (~" + String.format(java.util.Locale.US, "%.0f", tokPerSec) + " tok/s)")
             } catch (e: Exception) {
                 handler.post {
-                    tvChat.append("\n[Error: ${e.message}]")
+                    stopTypingIndicator()
+                    if (assistantBubble.text.toString().startsWith("Thinking")) {
+                        assistantBubble.text = ""
+                    }
+                    addChatFooter(assistantBox, "Error: ${e.message}", ok = false)
                     scrollChatToBottom()
                 }
                 LogBus.log("In-app chat failed: ${e.message}")
@@ -873,6 +1095,8 @@ class MainActivity : Activity() {
                     generating = false
                     btnSend.isEnabled = true
                     btnSend.text = "Send"
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    stopTypingIndicator()
                 }
             }
         }

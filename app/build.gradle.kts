@@ -42,8 +42,8 @@ android {
         applicationId = "com.hrhabib.androidai"
         minSdk = 26
         targetSdk = 34
-        versionCode = injectedVersionCode ?: 11000
-        versionName = injectedVersionName ?: "1.1.0"
+        versionCode = injectedVersionCode ?: 12000
+        versionName = injectedVersionName ?: "1.2.0"
 
         // Phones are arm64 today; x86_64 keeps the emulator working.
         // No arm-v7a: modern GGUF quants/llama.cpp kernels target 64-bit.
