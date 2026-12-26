@@ -87,6 +87,13 @@ jobs:
           grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Could not resolve|No matching variant|Unresolved reference" build.log test.log 2>/dev/null | head -n 40 | while IFS= read -r line; do
             printf '::error::%s\n' "$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')"
           done || true
+          # Include the actual "What went wrong" detail block too.
+          for log in build.log build-release.log test.log; do
+            [ -f "$log" ] || continue
+            awk '/What went wrong/{f=1; c=0} f{print; c++} c>25{exit}' "$log"
+          done | head -n 60 | while IFS= read -r line; do
+            printf '::error::%s\n' "$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g')"
+          done || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
