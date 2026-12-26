@@ -26,3 +26,6 @@ app/src/main/cpp/llama.cpp/
 keystore.properties
 *.keystore
 *.jks
+androidai-release.p12
+RELEASE-KEY-BACKUP.txt
+keystore-base64.txt

@@ -42,8 +42,8 @@ android {
         applicationId = "com.hrhabib.androidai"
         minSdk = 26
         targetSdk = 34
-        versionCode = injectedVersionCode ?: 12000
-        versionName = injectedVersionName ?: "1.2.0"
+        versionCode = injectedVersionCode ?: 10300
+        versionName = injectedVersionName ?: "1.3.0"
 
         // Phones are arm64 today; x86_64 keeps the emulator working.
         // No arm-v7a: modern GGUF quants/llama.cpp kernels target 64-bit.
@@ -55,7 +55,8 @@ android {
     if (releaseSigningEnabled) {
         signingConfigs {
             create("release") {
-                storeFile = file(keystoreProps.getProperty("storeFile") ?: "androidai-release.keystore")
+                storeFile = file(keystoreProps.getProperty("storeFile") ?: "androidai-release.p12")
+                storeType = "PKCS12"
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")

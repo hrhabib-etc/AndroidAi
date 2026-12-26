@@ -1,5 +1,7 @@
 # AndroidAi Gateway
 
+<p align="center"><img src="branding/emblem.png" alt="AndroidAi robot logo" width="300"></p>
+
 **হালকা, পুরো native Android app — ফোনের নিজের CPU-তেই GGUF মডেল চালায়, আর একই Wi-Fi-তে থাকা অন্য যেকোনো ডিভাইস (PC, ল্যাপটপ, অন্য ফোন, ট্যাব) যাতে সেই মডেল ব্যবহার করতে পারে তার জন্য OpenAI-compatible API endpoint expose করে।**
 
 কোনো cloud নেই, কোনো বাইরের সার্ভার নেই। মডেলটা তোমার ফোনেই চলে, উত্তরও ফোন থেকেই আসে।
@@ -18,7 +20,13 @@
 - **মডেল download/import** — অ্যাপের ভেতর থেকে preset model download (Qwen2.5 GGUF, Gemma 3 1B LiteRT-LM/MediaPipe), অথবা SAF file picker দিয়ে নিজের যেকোনো `.gguf` / `.litertlm` / `.task` import। Gemini Nano-র কোনো ফাইল লাগে না — AICore-তে system download।
 - **API key auth** (ঐচ্ছিক, recommended) — `Authorization: Bearer <key>`।
 - **In-app test chat + live log** — bubble-style chat: role-specific bubbles, typing indicator, reply stats (সময়, chars, tok/s), **Copy reply** বাটন ও long-press করে copy, generation-এর সময় screen জেগে থাকে। সার্ভার চালু করার আগেই ফোনের ভেতর test করা যায়। (Chat/backend-picker UI patterns PocketPal AI ও MaterialChat থেকে অনুপ্রাণিত।)
+- **Branded experience (v1.3)** — নতুন adaptive app icon (Android 13+ themed/monochrome icon সহ), Android 12+ splash screen, robot notification icon, launch-এ staggered card animation আর ripple button feedback। ব্র্যান্ডিং সোর্স `branding/`-এ আছে।
 - **সত্যিকারের হালকা** — UI framework-only (Activity/Views, কোনো AndroidX নেই), HTTP server নিজের লেখা, JSON parser-ও নিজের (pure Kotlin, JVM unit-testable)। Runtime dependency শুধু Google-এর on-device AI SDK গুলো: ML Kit GenAI Prompt API (Gemini Nano/AICore), LiteRT-LM Android, MediaPipe Tasks GenAI — তিনটাই ফোনের ভেতরেই inference করে, কোনো cloud call নেই।
+
+## Update / install করা
+
+- GitHub Releases থেকে নতুন `AndroidAi-vX.Y.Z.apk` download করে install করলেই আগের version-এর ওপর update হবে — app data আর download করা model থেকে যাবে। v1.3.0 থেকে সব release একই **stable release key** দিয়ে signed (`release.yml` repo secrets ব্যবহার করে), তাই signature-conflict ("package conflicts with an existing package") আর হবে না।
+- **একবারের জন্য (v1.2.x → v1.3.0):** আগের build গুলো ephemeral debug key দিয়ে signed ছিল। প্রথমবার v1.3.0 install করতে আগের app-টা uninstall করে নিতে হবে; uninstall করলে app-private storage-এর model মুছে যাবে, install করে preset থেকে আবার download করে নিও।
 
 ## Architecture
 

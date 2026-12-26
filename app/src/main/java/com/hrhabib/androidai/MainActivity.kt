@@ -3,11 +3,13 @@ package com.hrhabib.androidai
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.ColorStateList
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,6 +25,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -216,13 +219,38 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(18), dp(16), dp(24))
         }
 
-        // Header
-        root.addView(TextView(this).apply {
+        // Brand header: adaptive launcher icon + name/tagline.
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher_round)
+            contentDescription = "AndroidAi logo"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        brandRow.addView(logo, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val brandTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        brandTexts.addView(TextView(this).apply {
             text = "AndroidAi Gateway"
-            setTextSize(26f)
+            setTextSize(24f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(col(TEXT))
         })
+        brandTexts.addView(TextView(this).apply {
+            text = "100% on-device LLM · OpenAI-compatible LAN API"
+            setTextSize(12.5f)
+            setTextColor(col(SECONDARY))
+        })
+        brandRow.addView(
+            brandTexts,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(12) },
+        )
+        root.addView(brandRow)
         root.addView(TextView(this).apply {
             text = "Runs a model locally on this phone — llama.cpp (GGUF), Google " +
                 "Gemini Nano (AICore), LiteRT-LM or MediaPipe — and serves an " +
@@ -230,7 +258,7 @@ class MainActivity : Activity() {
             setTextSize(13f)
             setTextColor(col(SECONDARY))
             setLineSpacing(0f, 1.25f)
-        })
+        }, matchParams(top = 10))
         tvStatus = TextView(this).apply {
             setTextSize(13f)
             typeface = Typeface.DEFAULT_BOLD
@@ -441,7 +469,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(160),
         ).apply { topMargin = dp(4) })
         spacer(root, 14)
-        root.addView(bodyText("AndroidAi Gateway v1.2 · 100% on-device · llama.cpp · Gemini Nano · LiteRT-LM · MediaPipe", 11.5f, SECONDARY).apply {
+        root.addView(bodyText("AndroidAi Gateway v1.3 · 100% on-device · llama.cpp · Gemini Nano · LiteRT-LM · MediaPipe", 11.5f, SECONDARY).apply {
             gravity = Gravity.CENTER
         })
 
@@ -452,6 +480,7 @@ class MainActivity : Activity() {
         }
         rootScroll = scroll
         setContentView(scroll)
+        animateEntrance(root)
 
         // Wire up actions that need the widgets to exist.
         spPreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -832,7 +861,7 @@ class MainActivity : Activity() {
     private fun refreshBackendChips() {
         for ((kind, chip) in backendChips) {
             val selected = kind == currentBackend
-            chip.background = rounded(if (selected) ACCENT else CARD, 20, STROKE)
+            chip.background = rippleBg(if (selected) ACCENT else CARD, 20, STROKE)
             chip.setTextColor(col(if (selected) DARK_TEXT else TEXT))
             chip.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
@@ -924,6 +953,9 @@ class MainActivity : Activity() {
             )
         }
         chatList.addView(container)
+        container.alpha = 0f
+        container.translationY = dp(10).toFloat()
+        container.animate().alpha(1f).translationY(0f).setDuration(220).start()
         trimChatHistory()
         return container to bubble
     }
@@ -950,7 +982,7 @@ class MainActivity : Activity() {
             setTextSize(12f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(col(TEXT))
-            background = rounded(CARD, 16, STROKE)
+            background = rippleBg(CARD, 16, STROKE)
             setPadding(dp(12), dp(5), dp(12), dp(6))
             isClickable = true
             isFocusable = true
@@ -1283,6 +1315,15 @@ class MainActivity : Activity() {
             if (strokeHex != null) setStroke(dp(1), col(strokeHex))
         }
 
+    /** Rounded background wrapped in a ripple so buttons/chips give
+     *  tactile press feedback like Material components. */
+    private fun rippleBg(fillHex: String, radiusDp: Int, strokeHex: String? = null): RippleDrawable =
+        RippleDrawable(
+            ColorStateList.valueOf(Color.argb(48, 255, 255, 255)),
+            rounded(fillHex, radiusDp, strokeHex),
+            null,
+        )
+
     private fun matchParams(top: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1314,6 +1355,23 @@ class MainActivity : Activity() {
 
     private fun bottomPad(): Int = 8
 
+    /** Staggered fade/slide-in of the root cards on first display. */
+    private fun animateEntrance(root: LinearLayout) {
+        root.post {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                child.alpha = 0f
+                child.translationY = dp(16).toFloat()
+                child.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(340)
+                    .setStartDelay((i * 50).toLong())
+                    .start()
+            }
+        }
+    }
+
     private fun bodyText(text: String, sizeSp: Float, colorHex: String): TextView =
         TextView(this).apply {
             this.text = text
@@ -1332,7 +1390,7 @@ class MainActivity : Activity() {
         setTextSize(15f)
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(col(textHex))
-        background = rounded(fillHex, 14, if (stroke) STROKE else null)
+        background = rippleBg(fillHex, 14, if (stroke) STROKE else null)
         setPadding(dp(14), dp(10), dp(14), dp(10))
         isAllCaps = false
     }

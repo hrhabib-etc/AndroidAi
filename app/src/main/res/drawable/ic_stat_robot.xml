@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gateway foreground-service notification glyph: simple robot head.
+     Status-bar icons render from the alpha channel only, so every
+     shape is white. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- antenna dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,1.8 m-1.7,0 a1.7,1.7 0,1 1,3.4 0 a1.7,1.7 0,1 1,-3.4 0" />
+    <!-- antenna stem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11.2,3.8 h1.6 v2.7 h-1.6 z" />
+    <!-- head outline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.8"
+        android:pathData="M8,6.5 h8 a4,4 0,0 1,4 4 v3 a4,4 0,0 1,-4 4 h-8 a4,4 0,0 1,-4 -4 v-3 a4,4 0,0 1,4 -4 z" />
+    <!-- eyes -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M9,12.4 m-1.5,0 a1.5,1.5 0,1 1,3 0 a1.5,1.5 0,1 1,-3 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M15,12.4 m-1.5,0 a1.5,1.5 0,1 1,3 0 a1.5,1.5 0,1 1,-3 0" />
+    <!-- smile -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M9.8,15.3 a2.8,2.8 0,0 0,4.4 0" />
+</vector>
