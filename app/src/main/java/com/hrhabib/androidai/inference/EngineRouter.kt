@@ -69,6 +69,10 @@ class EngineRouter(context: Context) : InferenceEngine {
     override val nativeAvailable: Boolean
         get() = active.nativeAvailable
 
+    /** Whether the llama.cpp backend (specifically) is built in. */
+    val llamaNativeAvailable: Boolean
+        get() = llamaEngine.nativeAvailable
+
     override fun load(modelPath: String, contextSize: Int, threads: Int) {
         val kind = backendKindForModelFile(modelPath)
         val target = engineFor(kind)

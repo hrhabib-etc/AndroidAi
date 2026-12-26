@@ -73,7 +73,8 @@ class GeminiNanoEngine : InferenceEngine {
         FeatureStatus.DOWNLOADABLE -> "DOWNLOADABLE — tap Load to download it (once)"
         FeatureStatus.DOWNLOADING -> "DOWNLOADING — AICore is fetching Gemini Nano"
         FeatureStatus.UNAVAILABLE ->
-            "UNAVAILABLE — this device/AICore does not offer Gemini Nano"
+            "UNAVAILABLE — this device does not offer Gemini Nano " +
+                "(needs an AICore-capable phone, mainly recent Pixels)"
         else -> "unknown (AICore may still be initialising)"
     }
 

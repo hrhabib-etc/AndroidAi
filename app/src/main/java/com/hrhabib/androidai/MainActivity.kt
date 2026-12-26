@@ -691,6 +691,10 @@ class MainActivity : Activity() {
             toast("Engine not initialised yet — reopen the app")
             return
         }
+        if (downloadInProgress) {
+            toast("A model download is running — let it finish or cancel it first")
+            return
+        }
         savePrefs()
         btnLoad.isEnabled = false
         btnLoad.text = "Checking Gemini Nano…"
@@ -739,7 +743,11 @@ class MainActivity : Activity() {
                 } else {
                     val text = nano.statusText()
                     handler.post {
-                        toast("Gemini Nano is not available on this device — see the info line")
+                        toast(
+                            "Gemini Nano isn't available on this phone. " +
+                                "Switch the AI backend above to llama.cpp or LiteRT-LM.",
+                            Toast.LENGTH_LONG,
+                        )
                         tvDownload.text = "Gemini Nano status: $text"
                         updateModelInfo()
                     }
@@ -935,8 +943,10 @@ class MainActivity : Activity() {
         if (!::tvLocalInfo.isInitialized) return
         val engine = EngineHolder.engine
         val router = EngineHolder.router
-        val kind = router?.activeKind ?: currentBackend
-        val backendLine = when (kind) {
+        // The picker selection drives these lines; the router's active
+        // backend is annotated on the Loaded line when it differs.
+        val activeKind = router?.activeKind
+        val backendLine = when (currentBackend) {
             BackendKind.GEMINI_NANO ->
                 "AICore status: " + (nanoStatusText ?: "tap Load to check / download")
             BackendKind.LITERTLM ->
@@ -944,19 +954,26 @@ class MainActivity : Activity() {
             BackendKind.MEDIAPIPE ->
                 "MediaPipe runtime: ready (bundled, legacy stack)"
             BackendKind.LLAMA ->
-                if (engine.nativeAvailable) {
+                if (router?.llamaNativeAvailable ?: engine.nativeAvailable) {
                     "llama.cpp native engine: ready"
                 } else {
                     "llama.cpp native engine: NOT in this build — run scripts/fetch-llama.sh and rebuild"
                 }
         }
+        val loaded = engine.loadedModelName
+        val loadedLine = when {
+            loaded == null -> "Loaded model: none"
+            activeKind != null && activeKind != currentBackend ->
+                "Loaded model: $loaded [via ${activeKind.label}]"
+            else -> "Loaded model: $loaded"
+        }
         val counts = "GGUF: ${store.listModels().size} · " +
             ".litertlm: ${store.listLitertLmModels().size} · " +
             ".task: ${store.listMediaPipeModels().size}"
         tvLocalInfo.text =
-            "Backend: ${kind.label}\n" +
+            "Backend: ${currentBackend.label}\n" +
                 backendLine + "\n" +
-                "Loaded model: " + (engine.loadedModelName ?: "none") + "\n" +
+                loadedLine + "\n" +
                 "Models on phone: $counts"
     }
 
@@ -1019,8 +1036,8 @@ class MainActivity : Activity() {
         toast("Copied: $label")
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun toast(message: String, length: Int = Toast.LENGTH_SHORT) {
+        Toast.makeText(this, message, length).show()
     }
 
     private fun randomHex(chars: Int): String {
