@@ -31,10 +31,6 @@ on:
   push:
     branches: [main]
     tags: ['v*.*.*']
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.github/**'
 
 permissions:
   contents: write
@@ -130,8 +126,19 @@ jobs:
           -PversionCode=${{ steps.version.outputs.version_code }}
           --stacktrace
 
+      - name: Check whether release signing is configured
+        id: signing
+        env:
+          KEYSTORE_PRESENT: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_PRESENT" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure release signing (only if secrets are set)
-        if: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
@@ -147,7 +154,7 @@ jobs:
           } > keystore.properties
 
       - name: Build signed release APK (only if secrets are set)
-        if: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         run: >-
           ./gradlew :app:assembleRelease
           -PversionName=${{ steps.version.outputs.version_name }}
