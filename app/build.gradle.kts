@@ -109,9 +109,6 @@ android {
         }
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     // Native bridge. CMakeLists.txt builds the REAL llama.cpp engine when
     // app/src/main/cpp/llama.cpp/ exists, otherwise a tiny stub library
@@ -123,6 +120,14 @@ android {
                 path = file("src/main/cpp/CMakeLists.txt")
             }
         }
+    }
+}
+
+// Kotlin 2.4 removed the old kotlinOptions { jvmTarget = "17" } DSL
+// (it is now a compile error); compilerOptions is the replacement.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
