@@ -16,10 +16,14 @@ class EngineException(message: String, cause: Throwable? = null) : Exception(mes
 /**
  * On-device inference contract.
  *
- * Implementations run a GGUF model fully on the phone CPU — no cloud,
- * no network. `onToken` is invoked on the calling thread for every
- * generated piece, which is what makes streaming (SSE) responses and
- * the in-app live chat possible. Generation is synchronous: call it
+ * Implementations run a model fully on the phone — no cloud, no
+ * network. Backends: llama.cpp/GGUF on CPU ([LlamaEngine]), Gemini
+ * Nano via the OS AICore service ([GeminiNanoEngine]), LiteRT-LM on
+ * the LiteRT runtime ([LiteRtLmEngine]) and MediaPipe LLM Inference
+ * ([MediaPipeEngine]); [EngineRouter] picks the active one.
+ * `onToken` is invoked on the calling thread for every generated
+ * piece, which is what makes streaming (SSE) responses and the
+ * in-app live chat possible. Generation is synchronous: call it
  * from a background thread.
  */
 interface InferenceEngine {

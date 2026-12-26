@@ -143,7 +143,5 @@ class LlamaEngine : InferenceEngine {
     }
 }
 
-/** Process-wide engine shared by the Activity and the foreground service. */
-object EngineHolder {
-    val engine: InferenceEngine = LlamaEngine()
-}
+// EngineHolder now lives in EngineRouter.kt (it installs the
+// multi-backend router; this class is just the llama.cpp backend).

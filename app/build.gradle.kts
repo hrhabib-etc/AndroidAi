@@ -29,14 +29,21 @@ if (releaseSigningEnabled) {
 
 android {
     namespace = "com.hrhabib.androidai"
-    compileSdk = 34
+    // compileSdk 35 for the Google AI Edge / ML Kit AARs (their
+    // manifests/resources may reference API 35); targetSdk stays 34.
+    compileSdk = 35
+
+    // Pin the toolchain pieces CI installs, so AGP never goes hunting
+    // for a different NDK/build-tools than the runner prepared.
+    buildToolsVersion = "35.0.0"
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.hrhabib.androidai"
         minSdk = 26
         targetSdk = 34
-        versionCode = injectedVersionCode ?: 1
-        versionName = injectedVersionName ?: "1.0.0"
+        versionCode = injectedVersionCode ?: 11000
+        versionName = injectedVersionName ?: "1.1.0"
 
         // Phones are arm64 today; x86_64 keeps the emulator working.
         // No arm-v7a: modern GGUF quants/llama.cpp kernels target 64-bit.
@@ -76,6 +83,32 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // The Google AARs (ML Kit, LiteRT-LM, MediaPipe) each carry their
+    // own LICENSE/NOTICE files and native libs; keep the merge boring:
+    // drop duplicate text metadata and prefer one copy of the shared
+    // C++ runtime that several AARs ship.
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/LICENSE.md",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/NOTICE.md",
+                "META-INF/license.txt",
+                "META-INF/notice.txt",
+            )
+        }
+        jniLibs {
+            pickFirsts += listOf(
+                "lib/arm64-v8a/libc++_shared.so",
+                "lib/x86_64/libc++_shared.so",
+            )
+        }
+    }
+
     kotlinOptions {
         jvmTarget = "17"
     }
@@ -94,7 +127,24 @@ android {
 }
 
 dependencies {
-    // No runtime dependencies at all (framework + Kotlin stdlib only).
+    // Google on-device AI stack (all inference stays on the phone):
+    //
+    //  * ML Kit GenAI Prompt API -> Gemini Nano via the OS-level
+    //    AICore service (system-managed model, no file download here).
+    //  * LiteRT-LM Android (Google AI Edge) -> .litertlm models on the
+    //    bundled LiteRT runtime (CPU/GPU/NPU). Pinned to 0.16.1: the
+    //    last line shipping kotlin-stdlib 2.2.21 metadata, readable by
+    //    our Kotlin 2.4.21 compiler (0.17+ needs an even newer toolchain).
+    //  * MediaPipe Tasks GenAI -> legacy .task LLM Inference bundles.
+    //
+    // LiteRT note: there is deliberately no separate
+    // com.google.ai.edge.litert:litert dependency — the LiteRT runtime
+    // ships inside the LiteRT-LM/MediaPipe AARs, which is how the
+    // .litertlm/.task models actually execute.
+    implementation("com.google.mlkit:genai-prompt:1.0.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
+    implementation("com.google.mediapipe:tasks-genai:0.10.27")
+
     // JUnit is used solely for local JVM unit tests of the pure-Kotlin
     // server / JSON / device-profile logic.
     testImplementation("junit:junit:4.13.2")

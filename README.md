@@ -7,16 +7,18 @@
 ## কী কী আছে
 
 - **On-device inference (llama.cpp + GGUF)** — ফোনের CPU (NEON) দিয়ে সরাসরি মডেল রান। মডেল সাইজ/কনটেক্সট/থ্রেড ফোনের RAM ও কোর অনুযায়ী অ্যাপ নিজে recommendation দেয়।
+- **Google Gemini Nano (AICore)** — OS-এর ভেতরেই চলা Gemini Nano, ML Kit Prompt API দিয়ে। কোনো মডেল ফাইল download লাগে না (সিস্টেম একবার AICore-তে নামিয়ে নেয়), prompt ফোন ছেড়ে বেরোয় না, latency সবচেয়ে কম। ফোনে AICore/Nano থাকলেই চলবে (প্রধানত সাম্প্রতিক Pixel) — না থাকলে অ্যাপ পরিষ্কার বলে দেবে, বাকি backend গুলো চলবে।
+- **Google AI Edge: LiteRT-LM (`.litertlm`) + MediaPipe (`.task`)** — LiteRT runtime-এর ওপর Google-এর on-device LLM stack। Gemma 3 1B int4 preset অ্যাপ থেকে সরাসরি download করা যায়; নিজের `.litertlm`/`.task` ফাইল import-ও চলবে।
 - **AI Gateway HTTP server** — জিরো-ডিপেন্ডেন্স Kotlin HTTP সার্ভার (`ServerSocket`), OpenAI API-এর মতো ফরম্যাট:
   - `POST /v1/chat/completions` — streaming (SSE) ও non-streaming দুটোই
   - `POST /v1/completions`
   - `GET /v1/models`, `GET /v1/device`, `GET /health`
   - `GET /` — যেকোনো ব্রাউজারে খুললেই chat playground (অন্য ডিভাইসে কিছু install করতে হবে না)
 - **Foreground service** — স্ক্রিন বন্ধ থাকলেও সার্ভার বেঁচে থাকে, wake-lock + Wi-Fi lock, notification থেকে Stop।
-- **মডেল download/import** — অ্যাপের ভেতর থেকে preset model download (Qwen2.5 0.5B/1.5B/3B/7B Q4_K_M), অথবা SAF file picker দিয়ে নিজের যেকোনো `.gguf` import।
+- **মডেল download/import** — অ্যাপের ভেতর থেকে preset model download (Qwen2.5 GGUF, Gemma 3 1B LiteRT-LM/MediaPipe), অথবা SAF file picker দিয়ে নিজের যেকোনো `.gguf` / `.litertlm` / `.task` import। Gemini Nano-র কোনো ফাইল লাগে না — AICore-তে system download।
 - **API key auth** (ঐচ্ছিক, recommended) — `Authorization: Bearer <key>`।
 - **In-app test chat + live log** — সার্ভার চালু করার আগেই ফোনের ভেতর test করা যায়।
-- **সত্যিকারের হালকা** — runtime dependency **শূন্য**: framework Activity/Views + Kotlin stdlib only। কোনো AndroidX, কোনো Gson/OkHttp/NanoHTTPD নেই। JSON parser-ও নিজের (pure Kotlin, JVM unit-testable)।
+- **সত্যিকারের হালকা** — UI framework-only (Activity/Views, কোনো AndroidX নেই), HTTP server নিজের লেখা, JSON parser-ও নিজের (pure Kotlin, JVM unit-testable)। Runtime dependency শুধু Google-এর on-device AI SDK গুলো: ML Kit GenAI Prompt API (Gemini Nano/AICore), LiteRT-LM Android, MediaPipe Tasks GenAI — তিনটাই ফোনের ভেতরেই inference করে, কোনো cloud call নেই।
 
 ## Architecture
 
@@ -25,14 +27,17 @@
 │  MainActivity (UI)                                            │
 │      │  DeviceProfile → ModelCatalog recommendation           │
 │      ▼                                                        │
-│  ModelStore ──files/models/*.gguf                             │
+│  ModelStore ──files/models/*.gguf|*.litertlm|*.task           │
 │      │                                                        │
 │  GatewayService (foreground)                                  │
 │      └── AiGatewayServer  (0.0.0.0:8080, pure Kotlin HTTP)    │
 │              │                                                │
 │              ▼                                                │
-│  LlamaEngine (Kotlin) ──JNI──► llama_jni.cpp ──► llama.cpp    │
-│                                   (CPU inference, GGUF)       │
+│  EngineRouter ──┬─ LlamaEngine ──JNI──► llama.cpp (GGUF)      │
+│                 ├─ GeminiNanoEngine ──► AICore (system)       │
+│                 ├─ LiteRtLmEngine ──► LiteRT-LM / LiteRT      │
+│                 └─ MediaPipeEngine ─► MediaPipe (.task)       │
+│                 (সব inference-ই ফোনের ভেতর)                    │
 └──────────────────────────────┬────────────────────────────────┘
                                │  same Wi-Fi (LAN)
         ┌──────────┬───────────┼────────────┬───────────┐
@@ -56,6 +61,26 @@ Threads = cores − 1 (সর্বোচ্চ 8), যাতে UI/server-এ�
 
 > মডেল ফাইলগুলো APK-তে bundle করা হয়নি (প্রতিটাই শত শত MB)। প্রথমবার অ্যাপ থেকে download করো, ফোনের app-private storage-এ থাকে।
 
+## Google AI Edge / Gemini Nano backends (v1.1 থেকে)
+
+একই gateway এখন চারটা on-device backend চালাতে পারে। **Load model** কার্ডের **AI backend** picker থেকে বেছে নাও — বাকিটা (gateway, in-app chat, streaming) ঠিক আগের মতোই:
+
+| Backend | মডেল ফরম্যাট | কোথায় চলে | নোট |
+|---|---|---|---|
+| llama.cpp | `.gguf` | ফোনের CPU (NEON), JNI | আগের মতোই; Qwen2.5 preset গুলো |
+| **Gemini Nano (AICore)** | কোনো ফাইল নেই | OS-এর AICore সার্ভিস, ML Kit Prompt API দিয়ে | সবচেয়ে কম latency, সবচেয়ে private; শুধু Nano-সাপোর্টেড ফোনে (প্রধানত Pixel 8/9/10 সিরিজ, কিছু Samsung) |
+| **LiteRT-LM** | `.litertlm` | LiteRT runtime (AAR-এর ভেতর bundled), CPU backend | Google AI Edge-এর recommended stack; GPU লাইব্রেরি দুটো (`libvndksupport`, `libOpenCL`) manifest-এ optional হিসেবে চাওয়া |
+| MediaPipe | `.task` | MediaPipe Tasks GenAI runtime | Legacy — upstream maintenance-only, নতুনদের LiteRT-LM-এ যেতে বলা হয়; পুরনো `.task` bundle চলার জন্য রাখা |
+
+বাস্তব কথা:
+
+- **Gemini Nano**: ফোনে AICore থাকলে "Check / download Nano model" চাপলেই ML Kit সিস্টেম থেকে Nano নামিয়ে আনে (একবারই, ~2–3 GB, Wi-Fi + charging-এ করো)। তারপর থেকে প্রতিটা inference পুরোপুরি লোকাল — ক্লাউড latency শূন্য, prompt নেটওয়ার্কে যায়ই না। Nano না থাকলে status `UNAVAILABLE` দেখাবে; তখন GGUF/LiteRT-LM/MediaPipe backend গুলোই ভরসা। প্রসঙ্গ সীমা ~4k token — লম্বা চ্যাটে অ্যাপ পুরনো turn ছেঁটে দেয়।
+- **LiteRT-LM**: preset হিসেবে Gemma 3 1B IT int4 (~557 MB) দেওয়া আছে (Hugging Face `litert-community/Gemma3-1B-IT`)। নিজের যেকোনো `.litertlm` import-ও চলবে। Context ফিল্ডটা এখানে engine-এর token budget (input+output) হিসেবে কাজ করে।
+- **MediaPipe**: একই Gemma 3 1B-এর `.task` bundle (~529 MB)। নতুন কাজের জন্য LiteRT-LM-ই ভালো পথ; এটা compatibility-র জন্য।
+- **LiteRT কোথায়?** আলাদা `litert` dependency নেই — LiteRT runtime-টা LiteRT-LM AAR-এর ভেতরেই bundled থাকে, আর `.litertlm` মডেলগুলো সেভাবেই চলে। MediaPipe-ও নিজের runtime সঙ্গে আনে।
+- একবারে একটা backend-ই RAM-এ থাকে: অন্য backend load করলে আগেরটা unload হয়ে যায় (`EngineRouter`)।
+- Build toolchain: **JDK 21 + AGP 8.13.2 + Kotlin 2.4.21 + Gradle 8.13**। কারণ `litertlm-android` 0.16.1-এর ক্লাসগুলো Kotlin 2.2 metadata + Java 21 bytecode-এ আসে — পুরনো Kotlin 2.0.x সেগুলো পড়তে পারে না।
+
 ## Quick start (Android Studio)
 
 1. এই repo clone করো:
@@ -68,13 +93,13 @@ Threads = cores − 1 (সর্বোচ্চ 8), যাতে UI/server-এ�
    bash scripts/fetch-llama.sh        # Windows: scripts\fetch-llama.ps1
    ```
    এটা pinned tag `b13723` clone করে `app/src/main/cpp/llama.cpp/`-এ রাখে। (অথবা `git submodule update --init --recursive`।)
-3. Folder-টা **Android Studio**-তে খোলো, Gradle sync হতে দাও (JDK 17, Android SDK Platform 34, NDK + CMake Studio নিজেই suggest করবে/install করবে)।
+3. Folder-টা **Android Studio**-তে খোলো, Gradle sync হতে দাও (JDK 21, Android SDK Platform 35, NDK + CMake Studio নিজেই suggest করবে/install করবে)।
 4. ফোনে (USB debugging) **Run** চাপো — অথবা command line:
    ```bash
    ./gradlew :app:assembleDebug
    # APK: app/build/outputs/apk/debug/app-debug.apk
    ```
-5. অ্যাপে: **Download model** (recommended preset) → **Load model** → **Start gateway server**। স্ক্রিনে endpoint দেখাবে, যেমন `http://192.168.1.50:8080/v1/chat/completions`।
+5. অ্যাপে: **AI backend** বেছে নাও (llama.cpp / Gemini Nano / LiteRT-LM / MediaPipe) → প্রয়োজনে **Download model** → **Load model** → **Start gateway server**। স্ক্রিনে endpoint দেখাবে, যেমন `http://192.168.1.50:8080/v1/chat/completions`।
 
 > ⚠️ `fetch-llama.sh` না চালালে APK তৈরি হবে, সার্ভারও চলবে, কিন্তু native engine হবে stub — generation কাজ করবে না, অ্যাপে পরিষ্কার করে সেটা বলা থাকবে। আসল inference-এর জন্য ধাপ 2 জরুরি।
 
@@ -194,10 +219,17 @@ Supported request fields: `messages[]` (role/content; content array-of-parts হ
 app/src/main/java/com/hrhabib/androidai/
 ├── MainActivity.kt            # পুরো UI (framework Views, programmatic)
 ├── DeviceProfile.kt           # pure: phone profile + model recommendation rules
-├── ModelStore.kt              # pure-ish: download/import/manage .gguf files
+├── ModelStore.kt              # pure-ish: download/import/manage model files (.gguf/.litertlm/.task)
+├── GoogleModels.kt            # pure: Google AI Edge preset catalog (LiteRT-LM/MediaPipe)
 ├── inference/
 │   ├── InferenceEngine.kt     # engine contract (chat + raw generation, streaming callback)
-│   ├── LlamaEngine.kt         # Kotlin side of the JNI engine (singleton EngineHolder)
+│   ├── EngineRouter.kt        # multi-backend router + process-wide EngineHolder
+│   ├── LlamaEngine.kt         # Kotlin side of the JNI engine
+│   ├── GeminiNanoEngine.kt    # Gemini Nano via ML Kit Prompt API → AICore
+│   ├── LiteRtLmEngine.kt      # LiteRT-LM (.litertlm) on bundled LiteRT runtime
+│   ├── MediaPipeEngine.kt     # MediaPipe LLM Inference (.task, legacy)
+│   ├── BackendKind.kt         # pure: backend enum + file-extension routing
+│   ├── StreamDelta.kt         # pure: streaming chunk → delta normalization
 │   ├── NativeLlama.kt         # JNI declarations + TokenSink callback
 │   └── PromptBuilder.kt       # pure: ChatML / Llama-3 prompt building
 ├── server/
@@ -230,6 +262,7 @@ app/src/main/cpp/
 | সমস্যা | সমাধান |
 |---|---|
 | "Native engine NOT built" | `bash scripts/fetch-llama.sh` চালিয়ে rebuild করো (NDK লাগবে)। |
+| Gemini Nano "UNAVAILABLE" | ওই ফোনে AICore/Nano নেই (প্রধানত Pixel-এ থাকে) — GGUF, LiteRT-LM বা MediaPipe backend ব্যবহার করো। নতুন ফোন সেটআপের পর AICore-র config download হতে কিছু সময় লাগতে পারে; reboot করে দেখো। |
 | Model load fail / অ্যাপ বন্ধ হয়ে যায় | মডেল বড়/ context বেশি — এক size ছোট মডেল নাও বা context 2048 করো। Storage-এ জায়গা আছে কিনা দেখো। |
 | অন্য ডিভাইস থেকে connect হয় না | একই Wi-Fi-তে আছে তো? অ্যাপে Start চাপা হয়েছে তো? IP বদলে থাকতে পারে — অ্যাপের endpoint দেখে নাও। Hotspot-এ phone-এর IP hotspot gateway হয় (সাধারণত `192.168.x.1`)। |
 | `401` | `Authorization: Bearer <key>` header-এ অ্যাপের key-টা পাঠাও। |
@@ -237,13 +270,14 @@ app/src/main/cpp/
 | খুব ধীরে token আসে | Charger-এ দাও, ফোন ঠান্ডা করো, ছোট মডেল/কম context চেষ্টা করো। 0.5B/1.5B ফোনে সবচেয়ে দ্রুত। |
 | Download আটকে যায় | `.part` ফাইল থেকে resume হয় না — বাতিল করে আবার download করো। Storage-এ অন্তত মডেলের দ্বিগুণ জায়গা রাখো। |
 
-## সীমাবদ্ধতা (v1)
+## সীমাবদ্ধতা (v1.1)
 
-- একবারে একটা মডেল, একটাই generation (মোবাইলের তাপ/RAM বাস্তবতা)।
-- CPU-only inference; embeddings endpoint নেই (chat/completions-ই মূল পথ)।
+- একবারে একটা মডেল/backend, একটাই generation (মোবাইলের তাপ/RAM বাস্তবতা)।
+- llama.cpp ও LiteRT-LM এখানে CPU backend-এ চলে (LiteRT-LM-এর GPU/NPU backend engine config-এ আছে, ডিফল্ট CPU); embeddings endpoint নেই (chat/completions-ই মূল পথ)।
+- Gemini Nano শুধু AICore-সাপোর্টেড ফোনে; প্রসঙ্গ ~4k token-এ সীমাবদ্ধ।
 - Chat template: ChatML (Qwen ইত্যাদি) + Llama-3; অন্য template-এর GGUF-এ raw prompt হিসেবে আংশিক চলতে পারে।
 - মডেল APK-র বাইরে থাকে — প্রথম ব্যবহারে download/import লাগবেই।
 
 ---
 
-তৈরি: Kotlin + llama.cpp (GGUF) + একদম খাঁটি Android framework — কোনো cloud, কোনো tracking, কোনো বাইরের সার্ভার ছাড়াই তোমার ফোনটাই AI server। 📱 → 💻
+তৈরি: Kotlin + llama.cpp (GGUF) + Google AI Edge (LiteRT-LM/LiteRT, MediaPipe) + Gemini Nano (AICore) — কোনো cloud, কোনো tracking, কোনো বাইরের সার্ভার ছাড়াই তোমার ফোনটাই AI server। 📱 → 💻

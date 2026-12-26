@@ -48,6 +48,11 @@ class GatewayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Make sure the multi-backend router (llama.cpp / Gemini Nano /
+        // LiteRT-LM / MediaPipe) is installed before the server grabs
+        // EngineHolder.engine below.
+        EngineHolder.init(this)
+
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY

@@ -28,10 +28,14 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import com.google.mlkit.genai.prompt.FeatureStatus
+import com.hrhabib.androidai.inference.BackendKind
 import com.hrhabib.androidai.inference.ChatMessage
 import com.hrhabib.androidai.inference.EngineHolder
+import com.hrhabib.androidai.inference.GEMINI_NANO_MODEL_ID
 import com.hrhabib.androidai.inference.GenerationParams
 import com.hrhabib.androidai.inference.NativeLlama
+import com.hrhabib.androidai.inference.backendKindForModelFile
 import com.hrhabib.androidai.service.GatewayService
 import com.hrhabib.androidai.service.GatewayState
 import com.hrhabib.androidai.util.AndroidDeviceInfo
@@ -66,6 +70,18 @@ class MainActivity : Activity() {
     private var localModelFiles: List<File> = emptyList()
     private var statusRunnable: Runnable? = null
 
+    /** GGUF presets + Google AI Edge presets in one picker list. */
+    private val allPresets: List<ModelPreset> by lazy {
+        ModelCatalog.PRESETS + GoogleModelCatalog.PRESETS
+    }
+
+    /** Backend currently chosen in the load card (drives file lists). */
+    private var currentBackend: BackendKind = BackendKind.LLAMA
+
+    /** Last probed Gemini Nano/AICore status text, for the info line. */
+    @Volatile
+    private var nanoStatusText: String? = null
+
     // ---- UI references (assigned in buildUi) ----
     private lateinit var tvStatus: TextView
     private lateinit var tvDevice: TextView
@@ -79,6 +95,7 @@ class MainActivity : Activity() {
     private lateinit var tvLocalInfo: TextView
     private lateinit var btnLoad: Button
     private lateinit var btnUnload: Button
+    private lateinit var spBackend: Spinner
     private lateinit var etContext: EditText
     private lateinit var etThreads: EditText
     private lateinit var etTemp: EditText
@@ -100,6 +117,19 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+
+        // Install the multi-backend router (llama.cpp / Gemini Nano /
+        // LiteRT-LM / MediaPipe) shared with the foreground service,
+        // so the gateway and this screen always drive the same engine.
+        EngineHolder.init(this)
+
+        // Restore the backend chosen in a previous session.
+        currentBackend = prefs.getString("backend", null)
+            ?.let { name -> BackendKind.entries.firstOrNull { it.name == name } }
+            ?: BackendKind.LLAMA
+        if (currentBackend != BackendKind.LLAMA) {
+            spBackend.setSelection(currentBackend.ordinal)
+        }
 
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
@@ -147,6 +177,9 @@ class MainActivity : Activity() {
         } else {
             LogBus.log("Native engine NOT built into this APK (stub). Fetch llama.cpp via scripts/fetch-llama.sh and rebuild for real on-device inference.")
         }
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            probeNanoStatus()
+        }
         LogBus.log("Device: ${profile.deviceModel} · ${String.format(java.util.Locale.US, "%.1f", profile.totalRamGb)} GB RAM · ${profile.cpuCores} cores · ${profile.abi}")
 
         val updater = object : Runnable {
@@ -189,7 +222,8 @@ class MainActivity : Activity() {
             setTextColor(col(TEXT))
         })
         root.addView(TextView(this).apply {
-            text = "Runs a GGUF model locally on this phone and serves an " +
+            text = "Runs a model locally on this phone — llama.cpp (GGUF), Google " +
+                "Gemini Nano (AICore), LiteRT-LM or MediaPipe — and serves an " +
                 "OpenAI-compatible API on your Wi-Fi for other devices."
             setTextSize(13f)
             setTextColor(col(SECONDARY))
@@ -216,7 +250,7 @@ class MainActivity : Activity() {
 
         // Download card
         val downloadCard = card(root, "1 · Download a model (sized for this phone)")
-        spPreset = styledSpinner(ModelCatalog.PRESETS.map { it.displayName })
+        spPreset = styledSpinner(allPresets.map { it.displayName })
         downloadCard.addView(spPreset, matchParams())
         tvPresetInfo = bodyText("", 13f, SECONDARY)
         downloadCard.addView(tvPresetInfo, matchParams(top = 8))
@@ -230,17 +264,20 @@ class MainActivity : Activity() {
         downloadCard.addView(pbDownload, matchParams(top = 10))
         tvDownload = bodyText("", 12.5f, SECONDARY)
         downloadCard.addView(tvDownload, matchParams(top = 4))
-        downloadCard.addView(bodyText("— or bring your own .gguf —", 12f, SECONDARY).apply {
+        downloadCard.addView(bodyText("— or bring your own model file —", 12f, SECONDARY).apply {
             gravity = Gravity.CENTER
         }, matchParams(top = 12))
-        btnImport = actionButton("Import .gguf from device…", CARD, TEXT, stroke = true)
+        btnImport = actionButton("Import .gguf / .litertlm / .task…", CARD, TEXT, stroke = true)
         downloadCard.addView(btnImport, matchParams(top = 6))
         spacer(root, 12)
 
         // Load card
         val loadCard = card(root, "2 · Load model on this phone")
+        loadCard.addView(bodyText("AI backend", 12f, SECONDARY), matchParams(top = 2))
+        spBackend = styledSpinner(BackendKind.entries.map { it.label })
+        loadCard.addView(spBackend, matchParams(top = 4))
         spLocal = styledSpinner(listOf("(no models yet)"))
-        loadCard.addView(spLocal, matchParams())
+        loadCard.addView(spLocal, matchParams(top = 8))
         tvLocalInfo = bodyText("", 13f, SECONDARY)
         loadCard.addView(tvLocalInfo, matchParams(top = 8))
         val loadRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -353,7 +390,7 @@ class MainActivity : Activity() {
         chatCard.addView(etChat, matchParams(top = 8))
         val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btnSend = actionButton("Send", ACCENT, DARK_TEXT)
-        val btnClear = actionButton("Clear", CARD, TEXT, stroke = true)
+ nClear = actionButton("Clear", CARD, TEXT, stroke = true)
         btnSend.setOnClickListener { sendChat() }
         btnClear.setOnClickListener { tvChat.text = "" }
         chatRow.addView(btnSend, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { rightMargin = dp(8) })
@@ -378,7 +415,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(160),
         ).apply { topMargin = dp(4) })
         spacer(root, 14)
-        root.addView(bodyText("AndroidAi Gateway v1.0 · 100% on-device llama.cpp · your phone is the server", 11.5f, SECONDARY).apply {
+        root.addView(bodyText("AndroidAi Gateway v1.1 · 100% on-device · llama.cpp · Gemini Nano · LiteRT-LM · MediaPipe", 11.5f, SECONDARY).apply {
             gravity = Gravity.CENTER
         })
 
@@ -393,6 +430,19 @@ class MainActivity : Activity() {
         spPreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 updatePresetInfo()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        spBackend.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val kind = BackendKind.entries.getOrNull(position) ?: BackendKind.LLAMA
+                currentBackend = kind
+                btnLoad.text = loadButtonLabel()
+                refreshLocalModels()
+                if (kind == BackendKind.GEMINI_NANO) {
+                    probeNanoStatus()
+                }
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -445,7 +495,7 @@ class MainActivity : Activity() {
             downloadCancelled = true
             return
         }
-        val preset = ModelCatalog.PRESETS.getOrNull(spPreset.selectedItemPosition) ?: return
+        val preset = allPresets.getOrNull(spPreset.selectedItemPosition) ?: return
         downloadInProgress = true
         downloadCancelled = false
         pbDownload.visibility = View.VISIBLE
@@ -481,6 +531,7 @@ class MainActivity : Activity() {
                     pbDownload.visibility = View.GONE
                     tvDownload.text = "Saved ${file.name} (${formatBytes(file.length())}). Now tap Load model."
                     toast("Model downloaded")
+                    switchBackend(backendKindForModelFile(file.name))
                     refreshLocalModels(file.absolutePath)
                     updatePresetInfo()
                 }
@@ -540,7 +591,8 @@ class MainActivity : Activity() {
                 val file = store.importStream(name, input)
                 handler.post {
                     btnImport.isEnabled = true
-                    btnImport.text = "Import .gguf from device…"
+                    btnImport.text = "Import .gguf / .litertlm / .task…"
+                    switchBackend(backendKindForModelFile(file.name))
                     refreshLocalModels(file.absolutePath)
                     toast("Imported ${file.name} (${formatBytes(file.length())})")
                 }
@@ -548,7 +600,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 handler.post {
                     btnImport.isEnabled = true
-                    btnImport.text = "Import .gguf from device…"
+                    btnImport.text = "Import .gguf / .litertlm / .task…"
                     toast("Import failed: ${e.message}")
                 }
                 LogBus.log("Import failed: ${e.message}")
@@ -562,9 +614,13 @@ class MainActivity : Activity() {
     }
 
     private fun loadSelectedModel() {
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            loadNanoModel()
+            return
+        }
         val file = selectedLocalFile()
         if (file == null) {
-            toast("No model selected. Download a preset or import a .gguf first.")
+            toast("No model selected for this backend. Download a preset or import a model file first.")
             return
         }
         val context = etContext.text.toString().trim().toIntOrNull()
@@ -601,7 +657,7 @@ class MainActivity : Activity() {
             } finally {
                 handler.post {
                     btnLoad.isEnabled = true
-                    btnLoad.text = "Load model"
+                    btnLoad.text = loadButtonLabel()
                     updateModelInfo()
                     updateStatusUi()
                 }
@@ -619,6 +675,130 @@ class MainActivity : Activity() {
                 updateStatusUi()
             }
             LogBus.log("Model unloaded")
+        }
+    }
+
+    /**
+     * Gemini Nano flow: probe AICore, download Nano via ML Kit when
+     * needed (one-time, system-managed inside AICore), then activate
+     * the backend through the shared router so the gateway serves it
+     * too. Unsupported devices get a clear message and keep working
+     * with the file-based backends.
+     */
+    private fun loadNanoModel() {
+        val router = EngineHolder.router
+        if (router == null) {
+            toast("Engine not initialised yet — reopen the app")
+            return
+        }
+        savePrefs()
+        btnLoad.isEnabled = false
+        btnLoad.text = "Checking Gemini Nano…"
+        val startedAt = SystemClock.uptimeMillis()
+        executor.execute {
+            try {
+                val nano = router.nano()
+                val st = nano.status()
+                var proceed = st == FeatureStatus.AVAILABLE
+                if (!proceed && st == FeatureStatus.DOWNLOADABLE) {
+                    handler.post {
+                        btnLoad.text = "Downloading Nano…"
+                        pbDownload.visibility = View.VISIBLE
+                        pbDownload.progress = 0
+                        tvDownload.text =
+                            "Downloading Gemini Nano once (~2–3 GB, inside AICore). " +
+                                "Keep the app open and the phone charging."
+                    }
+                    LogBus.log("Gemini Nano: downloading via AICore…")
+                    proceed = nano.downloadNano { downloaded ->
+                        val text = "Downloading Gemini Nano… " +
+                            "${formatBytes(downloaded)} downloaded (inside AICore)"
+                        handler.post { tvDownload.text = text }
+                    }
+                    handler.post { pbDownload.visibility = View.GONE }
+                }
+                if (proceed) {
+                    val ctx = etContext.text.toString().trim().toIntOrNull() ?: 4096
+                    val threads = etThreads.text.toString().trim().toIntOrNull() ?: 4
+                    router.load(GEMINI_NANO_MODEL_ID, ctx, threads)
+                    prefs.edit().putString("lastModel", GEMINI_NANO_MODEL_ID).apply()
+                    val seconds = (SystemClock.uptimeMillis() - startedAt) / 1000.0
+                    handler.post {
+                        toast(
+                            "Gemini Nano loaded in " +
+                                String.format(java.util.Locale.US, "%.1f", seconds) + "s"
+                        )
+                        tvDownload.text = "Gemini Nano is ready."
+                        updateModelInfo()
+                        updateStatusUi()
+                    }
+                    LogBus.log(
+                        "Loaded Gemini Nano via AICore · " +
+                            String.format(java.util.Locale.US, "%.1fs", seconds)
+                    )
+                } else {
+                    val text = nano.statusText()
+                    handler.post {
+                        toast("Gemini Nano is not available on this device — see the info line")
+                        tvDownload.text = "Gemini Nano status: $text"
+                        updateModelInfo()
+                    }
+                    LogBus.log(
+                        "Gemini Nano not ready (status: $text). " +
+                            "Use llama.cpp, LiteRT-LM or MediaPipe on this device."
+                    )
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    toast("Gemini Nano failed: ${e.message}")
+                }
+                LogBus.log("Gemini Nano load FAILED: ${e.message}")
+            } finally {
+                try {
+                    nanoStatusText = router.nano().statusText()
+                } catch (_: Exception) {
+                }
+                handler.post {
+                    btnLoad.isEnabled = true
+                    btnLoad.text = loadButtonLabel()
+                    updateModelInfo()
+                    updateStatusUi()
+                }
+            }
+        }
+    }
+
+    /** One-shot AICore probe used by the backend picker and startup. */
+    private fun probeNanoStatus() {
+        executor.execute {
+            try {
+                val router = EngineHolder.router ?: return@execute
+                val text = router.nano().statusText()
+                nanoStatusText = text
+                handler.post { updateModelInfo() }
+                LogBus.log("Gemini Nano (AICore) status: $text")
+            } catch (e: Exception) {
+                nanoStatusText = "error: ${e.message}"
+                handler.post { updateModelInfo() }
+            }
+        }
+    }
+
+    private fun loadButtonLabel(): String =
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            "Check / download Nano model"
+        } else {
+            "Load model"
+        }
+
+    /** Point the load card at [kind]'s model list (refreshes spinners). */
+    private fun switchBackend(kind: BackendKind) {
+        currentBackend = kind
+        btnLoad.text = loadButtonLabel()
+        if (::spBackend.isInitialized && spBackend.selectedItemPosition != kind.ordinal) {
+            spBackend.setSelection(kind.ordinal) // listener refreshes the lists
+        } else {
+            refreshLocalModels()
         }
     }
 
@@ -695,9 +875,25 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun refreshLocalModels(preferredPath: String? = null) {
-        localModelFiles = store.listModels()
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            // Nano has no file: AICore hosts and manages the model.
+            localModelFiles = emptyList()
+            spLocal.isEnabled = false
+            spLocal.adapter = spinnerAdapter(
+                listOf("Gemini Nano — served by AICore (no file to load)")
+            )
+            updateModelInfo()
+            return
+        }
+        spLocal.isEnabled = true
+        localModelFiles = store.listModelsForKind(currentBackend)
+        val emptyHint = when (currentBackend) {
+            BackendKind.LITERTLM -> "(no .litertlm models yet — download or import one)"
+            BackendKind.MEDIAPIPE -> "(no .task models yet — download or import one)"
+            else -> "(no models yet — download or import one)"
+        }
         val names = if (localModelFiles.isEmpty()) {
-            listOf("(no models yet — download or import one)")
+            listOf(emptyHint)
         } else {
             localModelFiles.map { "${it.name} · ${formatBytes(it.length())}" }
         }
@@ -705,7 +901,7 @@ class MainActivity : Activity() {
         if (localModelFiles.isNotEmpty()) {
             val lastPath = preferredPath ?: prefs.getString("lastModel", null)
             var index = localModelFiles.indexOfFirst { it.absolutePath == lastPath }
-            if (index < 0) {
+            if (index < 0 && currentBackend == BackendKind.LLAMA) {
                 val profile = AndroidDeviceInfo.profile(this)
                 val rec = DeviceRecommender.recommend(profile)
                 index = localModelFiles.indexOfFirst { it.name == rec.preset.fileName }
@@ -718,7 +914,7 @@ class MainActivity : Activity() {
 
     private fun updatePresetInfo() {
         if (!::spPreset.isInitialized) return
-        val preset = ModelCatalog.PRESETS.getOrNull(spPreset.selectedItemPosition) ?: return
+        val preset = allPresets.getOrNull(spPreset.selectedItemPosition) ?: return
         val downloadedFile = store.fileFor(preset)
         val profile = AndroidDeviceInfo.profile(this)
         val rec = DeviceRecommender.recommend(profile)
@@ -738,16 +934,30 @@ class MainActivity : Activity() {
     private fun updateModelInfo() {
         if (!::tvLocalInfo.isInitialized) return
         val engine = EngineHolder.engine
-        val nativeText = if (engine.nativeAvailable) {
-            "ready (llama.cpp)"
-        } else {
-            "NOT in this build — run scripts/fetch-llama.sh and rebuild with the NDK for real inference"
+        val router = EngineHolder.router
+        val kind = router?.activeKind ?: currentBackend
+        val backendLine = when (kind) {
+            BackendKind.GEMINI_NANO ->
+                "AICore status: " + (nanoStatusText ?: "tap Load to check / download")
+            BackendKind.LITERTLM ->
+                "LiteRT runtime: ready (Google AI Edge, bundled)"
+            BackendKind.MEDIAPIPE ->
+                "MediaPipe runtime: ready (bundled, legacy stack)"
+            BackendKind.LLAMA ->
+                if (engine.nativeAvailable) {
+                    "llama.cpp native engine: ready"
+                } else {
+                    "llama.cpp native engine: NOT in this build — run scripts/fetch-llama.sh and rebuild"
+                }
         }
-        val loaded = engine.loadedModelName
+        val counts = "GGUF: ${store.listModels().size} · " +
+            ".litertlm: ${store.listLitertLmModels().size} · " +
+            ".task: ${store.listMediaPipeModels().size}"
         tvLocalInfo.text =
-            "Native engine: $nativeText\n" +
-                "Loaded model: " + (loaded ?: "none") + "\n" +
-                "Models on phone: " + if (localModelFiles.isEmpty()) "none" else localModelFiles.size.toString()
+            "Backend: ${kind.label}\n" +
+                backendLine + "\n" +
+                "Loaded model: " + (engine.loadedModelName ?: "none") + "\n" +
+                "Models on phone: $counts"
     }
 
     private fun updateStatusUi() {
@@ -789,6 +999,7 @@ class MainActivity : Activity() {
     private fun savePrefs() {
         if (!::etPort.isInitialized) return
         prefs.edit()
+            .putString("backend", currentBackend.name)
             .putString("port", etPort.text.toString().trim())
             .putString("apiKey", etApiKey.text.toString().trim())
             .putString("ctx", etContext.text.toString().trim())
