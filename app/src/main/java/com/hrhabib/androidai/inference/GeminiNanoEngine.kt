@@ -1,9 +1,9 @@
 package com.hrhabib.androidai.inference
 
+import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.ExperimentalGenAiApi
+import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Content
-import com.google.mlkit.genai.prompt.DownloadStatus
-import com.google.mlkit.genai.prompt.ExperimentalGenAiApi
-import com.google.mlkit.genai.prompt.FeatureStatus
 import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -60,8 +60,12 @@ class GeminiNanoEngine : InferenceEngine {
         }
     }
 
-    /** Current AICore feature state. Blocking — call off the main thread. */
-    fun status(): FeatureStatus = runBlocking { client().checkStatus() }
+    /**
+     * Current AICore feature state as a [FeatureStatus] int constant
+     * (AVAILABLE / DOWNLOADABLE / DOWNLOADING / UNAVAILABLE).
+     * Blocking — call off the main thread.
+     */
+    fun status(): Int = runBlocking { client().checkStatus() }
 
     /** Human-readable [status] for UI/logs. Blocking. */
     fun statusText(): String = when (status()) {

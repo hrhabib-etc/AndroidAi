@@ -28,7 +28,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import com.google.mlkit.genai.prompt.FeatureStatus
+import com.google.mlkit.genai.common.FeatureStatus
 import com.hrhabib.androidai.inference.BackendKind
 import com.hrhabib.androidai.inference.ChatMessage
 import com.hrhabib.androidai.inference.EngineHolder
@@ -390,7 +390,7 @@ class MainActivity : Activity() {
         chatCard.addView(etChat, matchParams(top = 8))
         val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btnSend = actionButton("Send", ACCENT, DARK_TEXT)
- nClear = actionButton("Clear", CARD, TEXT, stroke = true)
+        val btnClear = actionButton("Clear", CARD, TEXT, stroke = true)
         btnSend.setOnClickListener { sendChat() }
         btnClear.setOnClickListener { tvChat.text = "" }
         chatRow.addView(btnSend, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { rightMargin = dp(8) })
