@@ -1,0 +1,24 @@
+*.iml
+.gradle/
+.idea/
+local.properties
+captures/
+
+# Android build outputs
+build/
+app/build/
+app/release/
+.externalNativeBuild/
+.cxx/
+
+# Vendored llama.cpp (fetch via scripts/fetch-llama.sh or git submodule)
+app/src/main/cpp/llama.cpp/
+
+# Model files must never be committed (hundreds of MB each)
+*.gguf
+*.gguf.part
+
+# Release signing material (CI recreates keystore.properties from secrets)
+keystore.properties
+*.keystore
+*.jks
