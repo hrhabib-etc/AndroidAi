@@ -1,5 +1,6 @@
 package com.hrhabib.androidai
 
+import com.hrhabib.androidai.inference.BackendKind
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -19,20 +20,31 @@ fun formatBytes(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
 }
 
-fun sanitizeGgufFileName(rawName: String): String {
+/**
+ * Sanitize a user-supplied model file name, keeping a recognized
+ * model extension (.gguf / .litertlm / .task) and appending
+ * [fallbackExtension] when the name carries none of them.
+ */
+fun sanitizeModelFileName(rawName: String, fallbackExtension: String = ".gguf"): String {
     var name = rawName.substringAfterLast('/').substringAfterLast('\\').trim()
-    if (name.isEmpty()) name = "model.gguf"
+    if (name.isEmpty()) name = "model$fallbackExtension"
     name = name.map { c ->
         if (c.isLetterOrDigit() || c == '.' || c == '-' || c == '_') c else '_'
     }.joinToString("")
-    if (!name.lowercase().endsWith(".gguf")) name += ".gguf"
+    val known = listOf(".gguf", ".litertlm", ".task")
+    if (known.none { name.lowercase().endsWith(it) }) name += fallbackExtension
     return name
 }
+
+fun sanitizeGgufFileName(rawName: String): String =
+    sanitizeModelFileName(rawName, ".gguf")
 
 /**
  * Owns the on-phone model directory (app-private storage).
  * Models are large (0.4–5 GB), so they are never bundled in the APK:
- * the user downloads a preset or imports any .gguf via the file picker.
+ * the user downloads a preset or imports a model file via the picker.
+ * Supported formats: GGUF (llama.cpp), .litertlm (LiteRT-LM) and
+ * .task (MediaPipe). Gemini Nano needs no file — AICore hosts it.
  */
 class ModelStore(private val modelsDir: File) {
 
@@ -40,11 +52,26 @@ class ModelStore(private val modelsDir: File) {
         if (!modelsDir.exists()) modelsDir.mkdirs()
     }
 
-    fun listModels(): List<File> {
+    fun listModels(): List<File> = listModelsByExtension(".gguf")
+
+    fun listLitertLmModels(): List<File> = listModelsByExtension(".litertlm")
+
+    fun listMediaPipeModels(): List<File> = listModelsByExtension(".task")
+
+    /** Models usable by [kind] (Gemini Nano has no files — AICore owns it). */
+    fun listModelsForKind(kind: BackendKind): List<File> = when (kind) {
+        BackendKind.LLAMA -> listModels()
+        BackendKind.LITERTLM -> listLitertLmModels()
+        BackendKind.MEDIAPIPE -> listMediaPipeModels()
+        BackendKind.GEMINI_NANO -> emptyList()
+    }
+
+    fun listModelsByExtension(extension: String): List<File> {
         ensureDir()
+        val ext = extension.lowercase()
         val files = modelsDir.listFiles() ?: return emptyList()
         return files
-            .filter { it.isFile && it.name.lowercase().endsWith(".gguf") }
+            .filter { it.isFile && it.name.lowercase().endsWith(ext) }
             .sortedBy { it.name.lowercase() }
     }
 
@@ -75,7 +102,7 @@ class ModelStore(private val modelsDir: File) {
             instanceFollowRedirects = true
             connectTimeout = 30_000
             readTimeout = 60_000
-            setRequestProperty("User-Agent", "AndroidAi-Gateway/1.0 (Android on-device llama.cpp)")
+            setRequestProperty("User-Agent", "AndroidAi-Gateway/1.1 (Android on-device AI gateway)")
             setRequestProperty("Accept", "*/*")
         }
         val code = connection.responseCode

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import com.hrhabib.androidai.MainActivity
+import com.hrhabib.androidai.R
 import com.hrhabib.androidai.inference.EngineHolder
 import com.hrhabib.androidai.server.AiGatewayServer
 import com.hrhabib.androidai.server.GatewayConfig
@@ -48,6 +49,11 @@ class GatewayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Make sure the multi-backend router (llama.cpp / Gemini Nano /
+        // LiteRT-LM / MediaPipe) is installed before the server grabs
+        // EngineHolder.engine below.
+        EngineHolder.init(this)
+
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
@@ -124,7 +130,7 @@ class GatewayService : Service() {
         )
 
         val notification = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(R.drawable.ic_stat_robot)
             .setContentTitle("AndroidAi gateway running")
             .setContentText(NetworkInfo.endpoint(port) + "/v1  ·  tap to open, Stop to end")
             .setContentIntent(openIntent)

@@ -3,11 +3,13 @@ package com.hrhabib.androidai
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.ColorStateList
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,21 +19,27 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import com.google.mlkit.genai.common.FeatureStatus
+import com.hrhabib.androidai.inference.BackendKind
 import com.hrhabib.androidai.inference.ChatMessage
 import com.hrhabib.androidai.inference.EngineHolder
+import com.hrhabib.androidai.inference.GEMINI_NANO_MODEL_ID
 import com.hrhabib.androidai.inference.GenerationParams
 import com.hrhabib.androidai.inference.NativeLlama
+import com.hrhabib.androidai.inference.backendKindForModelFile
 import com.hrhabib.androidai.service.GatewayService
 import com.hrhabib.androidai.service.GatewayState
 import com.hrhabib.androidai.util.AndroidDeviceInfo
@@ -66,6 +74,18 @@ class MainActivity : Activity() {
     private var localModelFiles: List<File> = emptyList()
     private var statusRunnable: Runnable? = null
 
+    /** GGUF presets + Google AI Edge presets in one picker list. */
+    private val allPresets: List<ModelPreset> by lazy {
+        ModelCatalog.PRESETS + GoogleModelCatalog.PRESETS
+    }
+
+    /** Backend currently chosen in the load card (drives file lists). */
+    private var currentBackend: BackendKind = BackendKind.LLAMA
+
+    /** Last probed Gemini Nano/AICore status text, for the info line. */
+    @Volatile
+    private var nanoStatusText: String? = null
+
     // ---- UI references (assigned in buildUi) ----
     private lateinit var tvStatus: TextView
     private lateinit var tvDevice: TextView
@@ -79,6 +99,9 @@ class MainActivity : Activity() {
     private lateinit var tvLocalInfo: TextView
     private lateinit var btnLoad: Button
     private lateinit var btnUnload: Button
+    private val backendChips = mutableListOf<Pair<BackendKind, Button>>()
+    private lateinit var rootScroll: ScrollView
+    private lateinit var loadCardView: View
     private lateinit var etContext: EditText
     private lateinit var etThreads: EditText
     private lateinit var etTemp: EditText
@@ -89,8 +112,9 @@ class MainActivity : Activity() {
     private lateinit var btnToggleServer: Button
     private lateinit var etChat: EditText
     private lateinit var btnSend: Button
-    private lateinit var tvChat: TextView
+    private lateinit var chatList: LinearLayout
     private lateinit var chatScroll: ScrollView
+    private var typingRunnable: Runnable? = null
     private lateinit var tvLog: TextView
 
     private val logListener: (String) -> Unit = { line ->
@@ -100,6 +124,17 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+
+        // Install the multi-backend router (llama.cpp / Gemini Nano /
+        // LiteRT-LM / MediaPipe) shared with the foreground service,
+        // so the gateway and this screen always drive the same engine.
+        EngineHolder.init(this)
+
+        // Restore the backend chosen in a previous session.
+        currentBackend = prefs.getString("backend", null)
+            ?.let { name -> BackendKind.entries.firstOrNull { it.name == name } }
+            ?: BackendKind.LLAMA
+        refreshBackendChips()
 
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
@@ -147,6 +182,9 @@ class MainActivity : Activity() {
         } else {
             LogBus.log("Native engine NOT built into this APK (stub). Fetch llama.cpp via scripts/fetch-llama.sh and rebuild for real on-device inference.")
         }
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            probeNanoStatus()
+        }
         LogBus.log("Device: ${profile.deviceModel} · ${String.format(java.util.Locale.US, "%.1f", profile.totalRamGb)} GB RAM · ${profile.cpuCores} cores · ${profile.abi}")
 
         val updater = object : Runnable {
@@ -181,20 +219,46 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(18), dp(16), dp(24))
         }
 
-        // Header
-        root.addView(TextView(this).apply {
+        // Brand header: adaptive launcher icon + name/tagline.
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher_round)
+            contentDescription = "AndroidAi logo"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        brandRow.addView(logo, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val brandTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        brandTexts.addView(TextView(this).apply {
             text = "AndroidAi Gateway"
-            setTextSize(26f)
+            setTextSize(24f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(col(TEXT))
         })
+        brandTexts.addView(TextView(this).apply {
+            text = "100% on-device LLM · OpenAI-compatible LAN API"
+            setTextSize(12.5f)
+            setTextColor(col(SECONDARY))
+        })
+        brandRow.addView(
+            brandTexts,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(12) },
+        )
+        root.addView(brandRow)
         root.addView(TextView(this).apply {
-            text = "Runs a GGUF model locally on this phone and serves an " +
+            text = "Runs a model locally on this phone — llama.cpp (GGUF), Google " +
+                "Gemini Nano (AICore), LiteRT-LM or MediaPipe — and serves an " +
                 "OpenAI-compatible API on your Wi-Fi for other devices."
             setTextSize(13f)
             setTextColor(col(SECONDARY))
             setLineSpacing(0f, 1.25f)
-        })
+        }, matchParams(top = 10))
         tvStatus = TextView(this).apply {
             setTextSize(13f)
             typeface = Typeface.DEFAULT_BOLD
@@ -216,7 +280,7 @@ class MainActivity : Activity() {
 
         // Download card
         val downloadCard = card(root, "1 · Download a model (sized for this phone)")
-        spPreset = styledSpinner(ModelCatalog.PRESETS.map { it.displayName })
+        spPreset = styledSpinner(allPresets.map { it.displayName })
         downloadCard.addView(spPreset, matchParams())
         tvPresetInfo = bodyText("", 13f, SECONDARY)
         downloadCard.addView(tvPresetInfo, matchParams(top = 8))
@@ -230,17 +294,41 @@ class MainActivity : Activity() {
         downloadCard.addView(pbDownload, matchParams(top = 10))
         tvDownload = bodyText("", 12.5f, SECONDARY)
         downloadCard.addView(tvDownload, matchParams(top = 4))
-        downloadCard.addView(bodyText("— or bring your own .gguf —", 12f, SECONDARY).apply {
+        downloadCard.addView(bodyText("— or bring your own model file —", 12f, SECONDARY).apply {
             gravity = Gravity.CENTER
         }, matchParams(top = 12))
-        btnImport = actionButton("Import .gguf from device…", CARD, TEXT, stroke = true)
+        btnImport = actionButton("Import .gguf / .litertlm / .task…", CARD, TEXT, stroke = true)
         downloadCard.addView(btnImport, matchParams(top = 6))
         spacer(root, 12)
 
         // Load card
         val loadCard = card(root, "2 · Load model on this phone")
+        loadCardView = loadCard
+        loadCard.addView(bodyText("AI backend", 12f, SECONDARY), matchParams(top = 2))
+        // Segmented backend picker (Material 3 ButtonGroup style):
+        // every backend stays visible, one tap to switch.
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (kind in BackendKind.entries) {
+            val chip = Button(this).apply {
+                text = backendChipLabel(kind)
+                setTextSize(12.5f)
+                isAllCaps = false
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setOnClickListener { onBackendChipClicked(kind) }
+            }
+            val first = backendChips.isEmpty()
+            backendChips.add(kind to chip)
+            chipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!first) leftMargin = dp(6)
+                },
+            )
+        }
+        loadCard.addView(chipRow, matchParams(top = 6))
+        refreshBackendChips()
         spLocal = styledSpinner(listOf("(no models yet)"))
-        loadCard.addView(spLocal, matchParams())
+        loadCard.addView(spLocal, matchParams(top = 8))
         tvLocalInfo = bodyText("", 13f, SECONDARY)
         loadCard.addView(tvLocalInfo, matchParams(top = 8))
         val loadRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -325,19 +413,17 @@ class MainActivity : Activity() {
 
         // In-app chat card
         val chatCard = card(root, "Test chat (inside the app)")
-        tvChat = TextView(this).apply {
-            setTextSize(14.5f)
-            setTextColor(col(TEXT))
-            setLineSpacing(0f, 1.35f)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            text = "Pick a model above, load it, then talk to it here.\nTip: the same model is reachable from a browser/PC at the endpoint URL."
+        chatList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         chatScroll = ScrollView(this).apply {
             background = rounded(INPUT, 12, STROKE)
-            addView(tvChat)
+            addView(chatList)
         }
+        addChatPlaceholder()
         chatCard.addView(chatScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(220),
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(300),
         ).apply { topMargin = dp(4) })
         etChat = EditText(this).apply {
             hint = "Message the loaded model…"
@@ -355,7 +441,12 @@ class MainActivity : Activity() {
         btnSend = actionButton("Send", ACCENT, DARK_TEXT)
         val btnClear = actionButton("Clear", CARD, TEXT, stroke = true)
         btnSend.setOnClickListener { sendChat() }
-        btnClear.setOnClickListener { tvChat.text = "" }
+        btnClear.setOnClickListener {
+            typingRunnable?.let { handler.removeCallbacks(it) }
+            typingRunnable = null
+            chatList.removeAllViews()
+            addChatPlaceholder()
+        }
         chatRow.addView(btnSend, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { rightMargin = dp(8) })
         chatRow.addView(btnClear, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         chatCard.addView(chatRow, matchParams(top = 8))
@@ -378,7 +469,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(160),
         ).apply { topMargin = dp(4) })
         spacer(root, 14)
-        root.addView(bodyText("AndroidAi Gateway v1.0 · 100% on-device llama.cpp · your phone is the server", 11.5f, SECONDARY).apply {
+        root.addView(bodyText("AndroidAi Gateway v1.3 · 100% on-device · llama.cpp · Gemini Nano · LiteRT-LM · MediaPipe", 11.5f, SECONDARY).apply {
             gravity = Gravity.CENTER
         })
 
@@ -387,7 +478,9 @@ class MainActivity : Activity() {
             setBackgroundColor(col(BG))
             addView(root)
         }
+        rootScroll = scroll
         setContentView(scroll)
+        animateEntrance(root)
 
         // Wire up actions that need the widgets to exist.
         spPreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -445,7 +538,7 @@ class MainActivity : Activity() {
             downloadCancelled = true
             return
         }
-        val preset = ModelCatalog.PRESETS.getOrNull(spPreset.selectedItemPosition) ?: return
+        val preset = allPresets.getOrNull(spPreset.selectedItemPosition) ?: return
         downloadInProgress = true
         downloadCancelled = false
         pbDownload.visibility = View.VISIBLE
@@ -481,6 +574,7 @@ class MainActivity : Activity() {
                     pbDownload.visibility = View.GONE
                     tvDownload.text = "Saved ${file.name} (${formatBytes(file.length())}). Now tap Load model."
                     toast("Model downloaded")
+                    switchBackend(backendKindForModelFile(file.name))
                     refreshLocalModels(file.absolutePath)
                     updatePresetInfo()
                 }
@@ -540,7 +634,8 @@ class MainActivity : Activity() {
                 val file = store.importStream(name, input)
                 handler.post {
                     btnImport.isEnabled = true
-                    btnImport.text = "Import .gguf from device…"
+                    btnImport.text = "Import .gguf / .litertlm / .task…"
+                    switchBackend(backendKindForModelFile(file.name))
                     refreshLocalModels(file.absolutePath)
                     toast("Imported ${file.name} (${formatBytes(file.length())})")
                 }
@@ -548,7 +643,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 handler.post {
                     btnImport.isEnabled = true
-                    btnImport.text = "Import .gguf from device…"
+                    btnImport.text = "Import .gguf / .litertlm / .task…"
                     toast("Import failed: ${e.message}")
                 }
                 LogBus.log("Import failed: ${e.message}")
@@ -562,9 +657,13 @@ class MainActivity : Activity() {
     }
 
     private fun loadSelectedModel() {
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            loadNanoModel()
+            return
+        }
         val file = selectedLocalFile()
         if (file == null) {
-            toast("No model selected. Download a preset or import a .gguf first.")
+            toast("No model selected for this backend. Download a preset or import a model file first.")
             return
         }
         val context = etContext.text.toString().trim().toIntOrNull()
@@ -601,7 +700,7 @@ class MainActivity : Activity() {
             } finally {
                 handler.post {
                     btnLoad.isEnabled = true
-                    btnLoad.text = "Load model"
+                    btnLoad.text = loadButtonLabel()
                     updateModelInfo()
                     updateStatusUi()
                 }
@@ -622,6 +721,315 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Gemini Nano flow: probe AICore, download Nano via ML Kit when
+     * needed (one-time, system-managed inside AICore), then activate
+     * the backend through the shared router so the gateway serves it
+     * too. Unsupported devices get a clear message and keep working
+     * with the file-based backends.
+     */
+    private fun loadNanoModel() {
+        val router = EngineHolder.router
+        if (router == null) {
+            toast("Engine not initialised yet — reopen the app")
+            return
+        }
+        if (downloadInProgress) {
+            toast("A model download is running — let it finish or cancel it first")
+            return
+        }
+        savePrefs()
+        btnLoad.isEnabled = false
+        btnLoad.text = "Checking Gemini Nano…"
+        val startedAt = SystemClock.uptimeMillis()
+        executor.execute {
+            try {
+                val nano = router.nano()
+                val st = nano.status()
+                var proceed = st == FeatureStatus.AVAILABLE
+                if (!proceed && st == FeatureStatus.DOWNLOADABLE) {
+                    handler.post {
+                        btnLoad.text = "Downloading Nano…"
+                        pbDownload.visibility = View.VISIBLE
+                        pbDownload.progress = 0
+                        tvDownload.text =
+                            "Downloading Gemini Nano once (~2–3 GB, inside AICore). " +
+                                "Keep the app open and the phone charging."
+                    }
+                    LogBus.log("Gemini Nano: downloading via AICore…")
+                    proceed = nano.downloadNano { downloaded ->
+                        val text = "Downloading Gemini Nano… " +
+                            "${formatBytes(downloaded)} downloaded (inside AICore)"
+                        handler.post { tvDownload.text = text }
+                    }
+                    handler.post { pbDownload.visibility = View.GONE }
+                }
+                if (proceed) {
+                    val ctx = etContext.text.toString().trim().toIntOrNull() ?: 4096
+                    val threads = etThreads.text.toString().trim().toIntOrNull() ?: 4
+                    router.load(GEMINI_NANO_MODEL_ID, ctx, threads)
+                    prefs.edit().putString("lastModel", GEMINI_NANO_MODEL_ID).apply()
+                    val seconds = (SystemClock.uptimeMillis() - startedAt) / 1000.0
+                    handler.post {
+                        toast(
+                            "Gemini Nano loaded in " +
+                                String.format(java.util.Locale.US, "%.1f", seconds) + "s"
+                        )
+                        tvDownload.text = "Gemini Nano is ready."
+                        updateModelInfo()
+                        updateStatusUi()
+                    }
+                    LogBus.log(
+                        "Loaded Gemini Nano via AICore · " +
+                            String.format(java.util.Locale.US, "%.1fs", seconds)
+                    )
+                } else {
+                    val text = nano.statusText()
+                    handler.post {
+                        toast(
+                            "Gemini Nano isn't available on this phone. " +
+                                "Switch the AI backend above to llama.cpp or LiteRT-LM.",
+                            Toast.LENGTH_LONG,
+                        )
+                        tvDownload.text = "Gemini Nano status: $text"
+                        updateModelInfo()
+                    }
+                    LogBus.log(
+                        "Gemini Nano not ready (status: $text). " +
+                            "Use llama.cpp, LiteRT-LM or MediaPipe on this device."
+                    )
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    toast("Gemini Nano failed: ${e.message}")
+                }
+                LogBus.log("Gemini Nano load FAILED: ${e.message}")
+            } finally {
+                try {
+                    nanoStatusText = router.nano().statusText()
+                } catch (_: Exception) {
+                }
+                handler.post {
+                    btnLoad.isEnabled = true
+                    btnLoad.text = loadButtonLabel()
+                    updateModelInfo()
+                    updateStatusUi()
+                }
+            }
+        }
+    }
+
+    /** One-shot AICore probe used by the backend picker and startup. */
+    private fun probeNanoStatus() {
+        executor.execute {
+            try {
+                val router = EngineHolder.router ?: return@execute
+                val text = router.nano().statusText()
+                nanoStatusText = text
+                handler.post { updateModelInfo() }
+                LogBus.log("Gemini Nano (AICore) status: $text")
+            } catch (e: Exception) {
+                nanoStatusText = "error: ${e.message}"
+                handler.post { updateModelInfo() }
+            }
+        }
+    }
+
+    private fun loadButtonLabel(): String =
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            "Check / download Nano model"
+        } else {
+            "Load model"
+        }
+
+    /** Point the load card at [kind]'s model list (refreshes chips + lists). */
+    private fun switchBackend(kind: BackendKind) {
+        currentBackend = kind
+        refreshBackendChips()
+        btnLoad.text = loadButtonLabel()
+        refreshLocalModels()
+    }
+
+    private fun backendChipLabel(kind: BackendKind): String = when (kind) {
+        BackendKind.LLAMA -> "llama.cpp"
+        BackendKind.GEMINI_NANO -> "Gemini Nano"
+        BackendKind.LITERTLM -> "LiteRT-LM"
+        BackendKind.MEDIAPIPE -> "MediaPipe"
+    }
+
+    /** Repaint the segmented backend chips for [currentBackend]. */
+    private fun refreshBackendChips() {
+        for ((kind, chip) in backendChips) {
+            val selected = kind == currentBackend
+            chip.background = rippleBg(if (selected) ACCENT else CARD, 20, STROKE)
+            chip.setTextColor(col(if (selected) DARK_TEXT else TEXT))
+            chip.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+    }
+
+    private fun onBackendChipClicked(kind: BackendKind) {
+        if (kind == currentBackend) {
+            refreshBackendChips()
+            return
+        }
+        currentBackend = kind
+        refreshBackendChips()
+        btnLoad.text = loadButtonLabel()
+        refreshLocalModels()
+        savePrefs()
+        if (kind == BackendKind.GEMINI_NANO) {
+            probeNanoStatus()
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Chat bubbles (PocketPal / MaterialChat style): user messages
+    // are accent-filled and right-aligned; assistant replies are
+    // surface cards with a typing indicator while streaming, a
+    // stats footer, a Copy action, and long-press-to-copy.
+    // ---------------------------------------------------------------
+
+    private fun addChatPlaceholder() {
+        addChatBubble(
+            "AndroidAi",
+            "Pick a model above, load it, then talk to it here.\n" +
+                "Tip: the same model is reachable from a browser/PC at the endpoint URL.",
+            isUser = false,
+            note = true,
+        )
+    }
+
+    private fun addChatBubble(
+        label: String,
+        text: String,
+        isUser: Boolean,
+        note: Boolean = false,
+    ): Pair<LinearLayout, TextView> {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(6), dp(2), dp(6))
+        }
+        val labelView = TextView(this).apply {
+            this.text = label
+            setTextSize(11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(col(if (isUser) ACCENT else SECONDARY))
+        }
+        val bubble = TextView(this).apply {
+            this.text = text
+            setTextSize(14.5f)
+            setTextColor(col(if (isUser) DARK_TEXT else if (note) SECONDARY else TEXT))
+            setLineSpacing(0f, 1.3f)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = rounded(if (isUser) ACCENT else CARD, 14, if (isUser) null else STROKE)
+            if (!isUser) {
+                // Long-press an answer to copy just this reply.
+                setOnLongClickListener {
+                    copyReply(this)
+                    true
+                }
+            }
+        }
+        container.addView(labelView)
+        if (isUser) {
+            labelView.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.END }
+            container.addView(
+                bubble,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.END
+                    topMargin = dp(3)
+                },
+            )
+        } else {
+            container.addView(
+                bubble,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(3) },
+            )
+        }
+        chatList.addView(container)
+        container.alpha = 0f
+        container.translationY = dp(10).toFloat()
+        container.animate().alpha(1f).translationY(0f).setDuration(220).start()
+        trimChatHistory()
+        return container to bubble
+    }
+
+    private fun addAssistantStreamBubble(): Pair<LinearLayout, TextView> {
+        val pair = addChatBubble("AndroidAi", "", isUser = false)
+        startTypingIndicator(pair.second)
+        return pair
+    }
+
+    private fun addChatFooter(container: LinearLayout, text: String, ok: Boolean) {
+        val footer = TextView(this).apply {
+            this.text = text
+            setTextSize(11.5f)
+            setTextColor(col(if (ok) SECONDARY else DANGER))
+            setPadding(dp(2), dp(3), dp(2), 0)
+        }
+        container.addView(footer)
+    }
+
+    private fun addChatCopyButton(container: LinearLayout, bubble: TextView) {
+        val btn = TextView(this).apply {
+            text = "Copy reply"
+            setTextSize(12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(col(TEXT))
+            background = rippleBg(CARD, 16, STROKE)
+            setPadding(dp(12), dp(5), dp(12), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { copyReply(bubble) }
+        }
+        container.addView(
+            btn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(5) },
+        )
+    }
+
+    private fun copyReply(bubble: TextView) {
+        val text = bubble.text.toString()
+        if (text.isBlank() || text.startsWith("Thinking")) {
+            toast("Nothing to copy yet")
+            return
+        }
+        copyToClipboard("AndroidAi reply", text)
+    }
+
+    private fun startTypingIndicator(bubble: TextView) {
+        stopTypingIndicator()
+        var dots = 0
+        val runnable = object : Runnable {
+            override fun run() {
+                dots = (dots + 1) % 4
+                bubble.text = "Thinking" + ".".repeat(dots)
+                handler.postDelayed(this, 350)
+            }
+        }
+        typingRunnable = runnable
+        handler.post(runnable)
+    }
+
+    private fun stopTypingIndicator() {
+        typingRunnable?.let { handler.removeCallbacks(it) }
+        typingRunnable = null
+    }
+
+    private fun trimChatHistory(maxMessages: Int = 40) {
+        while (chatList.childCount > maxMessages) {
+            chatList.removeViewAt(0)
+        }
+    }
+
     private fun sendChat() {
         val message = etChat.text.toString().trim()
         if (message.isEmpty()) return
@@ -632,15 +1040,27 @@ class MainActivity : Activity() {
         val engine = EngineHolder.engine
         if (!engine.isLoaded) {
             toast("Load a model first (section 2)")
-            tvChat.append("\n\nSystem: load a model first, then send a message.")
+            addChatBubble(
+                "System",
+                "No model is loaded yet — pick a backend and model in section 2 above, " +
+                    "tap Load, then send a message here.",
+                isUser = false,
+                note = true,
+            )
             scrollChatToBottom()
+            if (::rootScroll.isInitialized && ::loadCardView.isInitialized) {
+                rootScroll.smoothScrollTo(0, loadCardView.top)
+            }
             return
         }
         generating = true
         btnSend.isEnabled = false
         btnSend.text = "Generating…"
         etChat.text.clear()
-        tvChat.append("\n\nYou: $message\n\nAndroidAi: ")
+        // Keep the screen awake while the model thinks (PocketPal does the same).
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        addChatBubble("You", message, isUser = true)
+        val (assistantBox, assistantBubble) = addAssistantStreamBubble()
         scrollChatToBottom()
         savePrefs()
         val temperature = etTemp.text.toString().trim().toFloatOrNull() ?: 0.7f
@@ -650,6 +1070,7 @@ class MainActivity : Activity() {
             maxTokens = maxTokens.coerceIn(1, 4096),
         )
         val startedAt = SystemClock.uptimeMillis()
+        val pieceCount = java.util.concurrent.atomic.AtomicInteger(0)
         executor.execute {
             try {
                 val reply = engine.generate(
@@ -659,24 +1080,45 @@ class MainActivity : Activity() {
                     ),
                     params,
                 ) { piece ->
+                    pieceCount.incrementAndGet()
                     handler.post {
-                        tvChat.append(piece)
+                        if (typingRunnable != null) {
+                            stopTypingIndicator()
+                            assistantBubble.text = ""
+                        }
+                        assistantBubble.append(piece)
                         scrollChatToBottom()
                     }
                 }
                 val seconds = (SystemClock.uptimeMillis() - startedAt) / 1000.0
+                val tokPerSec = if (seconds > 0.05) pieceCount.get() / seconds else 0.0
                 handler.post {
-                    tvChat.append(
-                        "\n\n— done in " + String.format(java.util.Locale.US, "%.1f", seconds) + "s" +
-                            " (~" + reply.length + " chars) —"
-                    )
+                    stopTypingIndicator()
+                    if (assistantBubble.text.toString().startsWith("Thinking")) {
+                        assistantBubble.text = ""
+                    }
+                    var footerText = "— done in " +
+                        String.format(java.util.Locale.US, "%.1f", seconds) + "s" +
+                        " · ~" + reply.length + " chars"
+                    if (tokPerSec >= 1.0) {
+                        footerText += " · ~" +
+                            String.format(java.util.Locale.US, "%.0f", tokPerSec) + " tok/s"
+                    }
+                    footerText += " —"
+                    addChatFooter(assistantBox, footerText, ok = true)
+                    addChatCopyButton(assistantBox, assistantBubble)
                     scrollChatToBottom()
                 }
                 LogBus.log("In-app chat reply: ${reply.length} chars in " +
-                    String.format(java.util.Locale.US, "%.1fs", seconds))
+                    String.format(java.util.Locale.US, "%.1fs", seconds) +
+                    " (~" + String.format(java.util.Locale.US, "%.0f", tokPerSec) + " tok/s)")
             } catch (e: Exception) {
                 handler.post {
-                    tvChat.append("\n[Error: ${e.message}]")
+                    stopTypingIndicator()
+                    if (assistantBubble.text.toString().startsWith("Thinking")) {
+                        assistantBubble.text = ""
+                    }
+                    addChatFooter(assistantBox, "Error: ${e.message}", ok = false)
                     scrollChatToBottom()
                 }
                 LogBus.log("In-app chat failed: ${e.message}")
@@ -685,6 +1127,8 @@ class MainActivity : Activity() {
                     generating = false
                     btnSend.isEnabled = true
                     btnSend.text = "Send"
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    stopTypingIndicator()
                 }
             }
         }
@@ -695,9 +1139,25 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun refreshLocalModels(preferredPath: String? = null) {
-        localModelFiles = store.listModels()
+        if (currentBackend == BackendKind.GEMINI_NANO) {
+            // Nano has no file: AICore hosts and manages the model.
+            localModelFiles = emptyList()
+            spLocal.isEnabled = false
+            spLocal.adapter = spinnerAdapter(
+                listOf("Gemini Nano — served by AICore (no file to load)")
+            )
+            updateModelInfo()
+            return
+        }
+        spLocal.isEnabled = true
+        localModelFiles = store.listModelsForKind(currentBackend)
+        val emptyHint = when (currentBackend) {
+            BackendKind.LITERTLM -> "(no .litertlm models yet — download or import one)"
+            BackendKind.MEDIAPIPE -> "(no .task models yet — download or import one)"
+            else -> "(no models yet — download or import one)"
+        }
         val names = if (localModelFiles.isEmpty()) {
-            listOf("(no models yet — download or import one)")
+            listOf(emptyHint)
         } else {
             localModelFiles.map { "${it.name} · ${formatBytes(it.length())}" }
         }
@@ -705,7 +1165,7 @@ class MainActivity : Activity() {
         if (localModelFiles.isNotEmpty()) {
             val lastPath = preferredPath ?: prefs.getString("lastModel", null)
             var index = localModelFiles.indexOfFirst { it.absolutePath == lastPath }
-            if (index < 0) {
+            if (index < 0 && currentBackend == BackendKind.LLAMA) {
                 val profile = AndroidDeviceInfo.profile(this)
                 val rec = DeviceRecommender.recommend(profile)
                 index = localModelFiles.indexOfFirst { it.name == rec.preset.fileName }
@@ -718,7 +1178,7 @@ class MainActivity : Activity() {
 
     private fun updatePresetInfo() {
         if (!::spPreset.isInitialized) return
-        val preset = ModelCatalog.PRESETS.getOrNull(spPreset.selectedItemPosition) ?: return
+        val preset = allPresets.getOrNull(spPreset.selectedItemPosition) ?: return
         val downloadedFile = store.fileFor(preset)
         val profile = AndroidDeviceInfo.profile(this)
         val rec = DeviceRecommender.recommend(profile)
@@ -738,16 +1198,39 @@ class MainActivity : Activity() {
     private fun updateModelInfo() {
         if (!::tvLocalInfo.isInitialized) return
         val engine = EngineHolder.engine
-        val nativeText = if (engine.nativeAvailable) {
-            "ready (llama.cpp)"
-        } else {
-            "NOT in this build — run scripts/fetch-llama.sh and rebuild with the NDK for real inference"
+        val router = EngineHolder.router
+        // The picker selection drives these lines; the router's active
+        // backend is annotated on the Loaded line when it differs.
+        val activeKind = router?.activeKind
+        val backendLine = when (currentBackend) {
+            BackendKind.GEMINI_NANO ->
+                "AICore status: " + (nanoStatusText ?: "tap Load to check / download")
+            BackendKind.LITERTLM ->
+                "LiteRT runtime: ready (Google AI Edge, bundled)"
+            BackendKind.MEDIAPIPE ->
+                "MediaPipe runtime: ready (bundled, legacy stack)"
+            BackendKind.LLAMA ->
+                if (router?.llamaNativeAvailable ?: engine.nativeAvailable) {
+                    "llama.cpp native engine: ready"
+                } else {
+                    "llama.cpp native engine: NOT in this build — run scripts/fetch-llama.sh and rebuild"
+                }
         }
         val loaded = engine.loadedModelName
+        val loadedLine = when {
+            loaded == null -> "Loaded model: none"
+            activeKind != null && activeKind != currentBackend ->
+                "Loaded model: $loaded [via ${activeKind.label}]"
+            else -> "Loaded model: $loaded"
+        }
+        val counts = "GGUF: ${store.listModels().size} · " +
+            ".litertlm: ${store.listLitertLmModels().size} · " +
+            ".task: ${store.listMediaPipeModels().size}"
         tvLocalInfo.text =
-            "Native engine: $nativeText\n" +
-                "Loaded model: " + (loaded ?: "none") + "\n" +
-                "Models on phone: " + if (localModelFiles.isEmpty()) "none" else localModelFiles.size.toString()
+            "Backend: ${currentBackend.label}\n" +
+                backendLine + "\n" +
+                loadedLine + "\n" +
+                "Models on phone: $counts"
     }
 
     private fun updateStatusUi() {
@@ -789,6 +1272,7 @@ class MainActivity : Activity() {
     private fun savePrefs() {
         if (!::etPort.isInitialized) return
         prefs.edit()
+            .putString("backend", currentBackend.name)
             .putString("port", etPort.text.toString().trim())
             .putString("apiKey", etApiKey.text.toString().trim())
             .putString("ctx", etContext.text.toString().trim())
@@ -808,8 +1292,8 @@ class MainActivity : Activity() {
         toast("Copied: $label")
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun toast(message: String, length: Int = Toast.LENGTH_SHORT) {
+        Toast.makeText(this, message, length).show()
     }
 
     private fun randomHex(chars: Int): String {
@@ -830,6 +1314,15 @@ class MainActivity : Activity() {
             setColor(col(fillHex))
             if (strokeHex != null) setStroke(dp(1), col(strokeHex))
         }
+
+    /** Rounded background wrapped in a ripple so buttons/chips give
+     *  tactile press feedback like Material components. */
+    private fun rippleBg(fillHex: String, radiusDp: Int, strokeHex: String? = null): RippleDrawable =
+        RippleDrawable(
+            ColorStateList.valueOf(Color.argb(48, 255, 255, 255)),
+            rounded(fillHex, radiusDp, strokeHex),
+            null,
+        )
 
     private fun matchParams(top: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
@@ -862,6 +1355,23 @@ class MainActivity : Activity() {
 
     private fun bottomPad(): Int = 8
 
+    /** Staggered fade/slide-in of the root cards on first display. */
+    private fun animateEntrance(root: LinearLayout) {
+        root.post {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                child.alpha = 0f
+                child.translationY = dp(16).toFloat()
+                child.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(340)
+                    .setStartDelay((i * 50).toLong())
+                    .start()
+            }
+        }
+    }
+
     private fun bodyText(text: String, sizeSp: Float, colorHex: String): TextView =
         TextView(this).apply {
             this.text = text
@@ -880,7 +1390,7 @@ class MainActivity : Activity() {
         setTextSize(15f)
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(col(textHex))
-        background = rounded(fillHex, 14, if (stroke) STROKE else null)
+        background = rippleBg(fillHex, 14, if (stroke) STROKE else null)
         setPadding(dp(14), dp(10), dp(14), dp(10))
         isAllCaps = false
     }

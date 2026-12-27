@@ -17,8 +17,15 @@ app/src/main/cpp/llama.cpp/
 # Model files must never be committed (hundreds of MB each)
 *.gguf
 *.gguf.part
+*.litertlm
+*.litertlm.part
+*.task
+*.task.part
 
 # Release signing material (CI recreates keystore.properties from secrets)
 keystore.properties
 *.keystore
 *.jks
+androidai-release.p12
+RELEASE-KEY-BACKUP.txt
+keystore-base64.txt
